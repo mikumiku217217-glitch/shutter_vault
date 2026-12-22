@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Check, Copy, FolderSearch, Globe, Settings, Smartphone, Wifi, X } from 'lucide-react';
-import type { AppSettings, NetworkInfo } from '../../shared/types';
+import {
+  Check,
+  Copy,
+  Download,
+  FolderSearch,
+  Globe,
+  RefreshCw,
+  Settings,
+  Smartphone,
+  Sparkles,
+  Wifi,
+  X,
+} from 'lucide-react';
+import type { AppSettings, NetworkInfo, UpdateCheckResult } from '../../shared/types';
 import { api } from '../api';
 import { APPLE_SPRING_SHEET } from '../appleMotion';
 
@@ -13,14 +25,27 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const [network, setNetwork] = useState<NetworkInfo | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
+
+  const runUpdateCheck = async () => {
+    setCheckingUpdate(true);
+    try {
+      const info = await api.checkUpdate();
+      setUpdateInfo(info);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     void Promise.all([api.getNetworkInfo(), api.getSettings()]).then(([net, cfg]) => {
       setNetwork(net);
       setSettings(cfg);
     });
+    void runUpdateCheck();
   }, []);
 
   const copyText = (url: string) => {
@@ -223,6 +248,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
               </div>
             </form>
           )}
+
+          {/* バージョン＆アップデート確認 */}
+          <div className="space-y-3 pt-4 border-t border-white/[0.08]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-300">
+                <Sparkles className="w-4 h-4 text-[#0A84FF]" />
+                バージョン・アップデート
+              </div>
+              <button
+                type="button"
+                onClick={() => void runUpdateCheck()}
+                disabled={checkingUpdate}
+                className="inline-flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300 disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                最新を確認
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  ShutterVault v{updateInfo?.currentVersion || '1.0.2'}
+                  {updateInfo?.platformLabel && (
+                    <span className="ml-2 text-[11px] font-normal text-zinc-400">
+                      ({updateInfo.platformLabel})
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  {checkingUpdate
+                    ? 'GitHub の最新版を確認しています...'
+                    : updateInfo?.hasUpdate
+                      ? `新しいバージョン v${updateInfo.latestVersion} が公開されています（上書きしても写真データは消えません）`
+                      : updateInfo?.latestVersion
+                        ? `最新のバージョンです（公開中: v${updateInfo.latestVersion}）`
+                        : 'オフラインまたは確認できませんでした'}
+                </div>
+              </div>
+
+              {updateInfo?.hasUpdate && (
+                <a
+                  href={updateInfo.downloadUrl || updateInfo.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="apple-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#0A84FF] hover:bg-[#1E90FF] text-xs font-semibold text-white shadow-lg shadow-[#0A84FF]/25"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  v{updateInfo.latestVersion} をダウンロード
+                </a>
+              )}
+            </div>
+          </div>
         </div>
       </motion.div>
     </motion.div>

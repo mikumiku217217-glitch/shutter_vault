@@ -142,3 +142,14 @@ export interface AppSettings {
   dataDir: string;
   port: number;
 }
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  platformLabel: string;
+  checkedAt: string;
+}

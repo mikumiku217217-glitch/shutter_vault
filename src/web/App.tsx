@@ -1,6 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, Menu, Pencil, Search, SlidersHorizontal, Star, X } from 'lucide-react';
+import {
+  Check,
+  Download,
+  Menu,
+  Pencil,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  X,
+} from 'lucide-react';
 import type {
   DateTreeYear,
   PhotoItem,
@@ -9,6 +19,7 @@ import type {
   StatusCounts,
   StatusFilter,
   TagItem,
+  UpdateCheckResult,
 } from '../shared/types';
 import { api } from './api';
 import { APPLE_SPRING_SHEET } from './appleMotion';
@@ -49,6 +60,8 @@ export const App: React.FC = () => {
   const [editingHeaderFolder, setEditingHeaderFolder] = useState(false);
   const [headerEventInput, setHeaderEventInput] = useState('');
   const [renameError, setRenameError] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
 
   const anyModalOpen = showImport || showCleanup || showSettings;
 
@@ -84,6 +97,14 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void fetchMeta();
+    void api
+      .checkUpdate()
+      .then((info) => {
+        if (info.hasUpdate) setUpdateInfo(info);
+      })
+      .catch(() => {
+        // オフライン時は静かに無視
+      });
   }, [fetchMeta]);
 
   useEffect(() => {
@@ -439,6 +460,55 @@ export const App: React.FC = () => {
       </AnimatePresence>
       <AnimatePresence>
         {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      </AnimatePresence>
+
+      {/* 新バージョン通知ピル（Apple Glass スタイル） */}
+      <AnimatePresence>
+        {updateInfo?.hasUpdate && !updateDismissed && (
+          <motion.div
+            initial={{ opacity: 0, y: 18, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            transition={APPLE_SPRING_SHEET}
+            className="fixed bottom-4 right-4 z-40 max-w-sm apple-pill-glass rounded-2xl p-3.5 flex items-center gap-3"
+          >
+            <div className="w-9 h-9 rounded-xl bg-[#0A84FF]/20 border border-[#0A84FF]/40 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-[#64D2FF]" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-white">
+                最新版 v{updateInfo.latestVersion} があります
+              </div>
+              <div className="text-[11px] text-white/55 truncate">
+                {updateInfo.platformLabel} 用（データはそのままで更新）
+              </div>
+              <div className="flex items-center gap-2 mt-2">
+                <a
+                  href={updateInfo.downloadUrl || updateInfo.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="apple-press inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#0A84FF] hover:bg-[#1E90FF] text-[11px] font-semibold text-white"
+                >
+                  <Download className="w-3 h-3" />
+                  ダウンロード
+                </a>
+                <button
+                  onClick={() => setUpdateDismissed(true)}
+                  className="text-[11px] text-white/50 hover:text-white/85 cursor-pointer"
+                >
+                  あとで
+                </button>
+              </div>
+            </div>
+            <button
+              onClick={() => setUpdateDismissed(true)}
+              className="self-start p-1 rounded-full text-white/40 hover:text-white cursor-pointer"
+              aria-label="閉じる"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
       </AnimatePresence>
     </div>
   );

@@ -14,6 +14,7 @@ import type {
   StatusCounts,
   StatusFilter,
   TagItem,
+  UpdateCheckResult,
 } from '../shared/types';
 
 declare global {
@@ -144,6 +145,8 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(settings),
     }),
+
+  checkUpdate: () => request<UpdateCheckResult>('/api/update-check'),
 };
 
 export function formatBytes(bytes: number): string {

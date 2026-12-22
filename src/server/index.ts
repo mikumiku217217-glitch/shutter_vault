@@ -30,6 +30,7 @@ import {
 } from './importer.js';
 import { executeCleanup, getCleanupPreview } from './cleanup.js';
 import { shutdownExiftool } from './media.js';
+import { checkForUpdates } from './updater.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,6 +84,8 @@ async function main() {
   await app.register(cors, { origin: true });
 
   app.get('/api/health', async () => ({ ok: true, port: settings.port }));
+
+  app.get('/api/update-check', async () => checkForUpdates());
 
   app.get('/api/network', async () => getNetworkInfo(settings.port));
 

@@ -1,0 +1,166 @@
+import type {
+  AppSettings,
+  CleanupOptions,
+  CleanupPreview,
+  CleanupResult,
+  DateTreeYear,
+  ImportJobStatus,
+  ImportPreviewResult,
+  NetworkInfo,
+  PhotoItem,
+  PhotoStatus,
+  SdCardInfo,
+  SortOption,
+  StatusCounts,
+  StatusFilter,
+  TagItem,
+} from '../shared/types';
+
+declare global {
+  interface Window {
+    shutterVaultDesktop?: {
+      isDesktop: boolean;
+      platform?: string;
+      selectFolder: (defaultPath?: string) => Promise<string | null>;
+    };
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getTree: () => request<{ tree: DateTreeYear[]; counts: StatusCounts }>('/api/tree'),
+
+  listPhotos: (params: {
+    year?: string;
+    month?: string;
+    dateFolder?: string;
+    statusFilter?: StatusFilter;
+    tagId?: number;
+    minRating?: number;
+    sort?: SortOption;
+    search?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params.year) sp.set('year', params.year);
+    if (params.month) sp.set('month', params.month);
+    if (params.dateFolder) sp.set('dateFolder', params.dateFolder);
+    if (params.statusFilter) sp.set('statusFilter', params.statusFilter);
+    if (params.tagId) sp.set('tagId', String(params.tagId));
+    if (params.minRating) sp.set('minRating', String(params.minRating));
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.search) sp.set('search', params.search);
+    return request<PhotoItem[]>(`/api/photos?${sp.toString()}`);
+  },
+
+  updatePhoto: (id: number, body: { status?: PhotoStatus; rating?: number }) =>
+    request<PhotoItem>(`/api/photos/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  togglePhotoTag: (photoId: number, tagId: number) =>
+    request<PhotoItem>(`/api/photos/${photoId}/tags/${tagId}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  listTags: () => request<TagItem[]>('/api/tags'),
+
+  createTag: (name: string, color: string) =>
+    request<TagItem>('/api/tags', {
+      method: 'POST',
+      body: JSON.stringify({ name, color }),
+    }),
+
+  deleteTag: (id: number) =>
+    request<{ ok: boolean }>(`/api/tags/${id}`, {
+      method: 'DELETE',
+    }),
+
+  detectSdCards: () => request<SdCardInfo[]>('/api/import/sdcards'),
+
+  getImportStatus: () => request<ImportJobStatus>('/api/import/status'),
+
+  previewImport: (sourceDir: string) =>
+    request<ImportPreviewResult>('/api/import/preview', {
+      method: 'POST',
+      body: JSON.stringify({ sourceDir }),
+    }),
+
+  startImport: (params: {
+    sourceDir: string;
+    destDir?: string;
+    saveDestAsDefault?: boolean;
+    eventName?: string;
+    selectedDates?: string[];
+  }) =>
+    request<ImportJobStatus>('/api/import/start', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  scanLibrary: () =>
+    request<ImportJobStatus>('/api/import/scan', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  getCleanupPreview: () => request<CleanupPreview>('/api/cleanup/preview'),
+
+  executeCleanup: (options: CleanupOptions) =>
+    request<CleanupResult>('/api/cleanup/execute', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+
+  renameDateFolder: (body: {
+    year: string;
+    month: string;
+    oldDateFolder: string;
+    eventName: string;
+  }) =>
+    request<{ ok: boolean; newDateFolder: string; updatedCount: number }>('/api/folders/rename', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getNetworkInfo: () => request<NetworkInfo>('/api/network'),
+
+  getSettings: () => request<AppSettings>('/api/settings'),
+
+  saveSettings: (settings: Partial<AppSettings>) =>
+    request<AppSettings>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    }),
+};
+
+export function formatBytes(bytes: number): string {
+  if (bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** i).toFixed(i >= 2 ? 1 : 0)} ${units[i]}`;
+}
+
+export function getThumbUrl(photo: PhotoItem): string {
+  if (photo.thumbFile) return `/media/thumb/${encodeURIComponent(photo.thumbFile)}`;
+  if (photo.previewFile) return `/media/preview/${encodeURIComponent(photo.previewFile)}`;
+  return '';
+}
+
+export function getPreviewUrl(photo: PhotoItem): string {
+  if (photo.previewFile) return `/media/preview/${encodeURIComponent(photo.previewFile)}`;
+  if (photo.thumbFile) return `/media/thumb/${encodeURIComponent(photo.thumbFile)}`;
+  return '';
+}

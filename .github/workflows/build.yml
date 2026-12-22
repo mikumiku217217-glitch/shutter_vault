@@ -22,14 +22,21 @@ jobs:
           - label: Windows-x64
             os: windows-latest
             script: dist:win
+            extra_install: ''
+            extra_builder_args: ''
             artifact_pattern: release/*.exe
-          - label: macOS-Apple-Silicon-arm64
-            os: macos-15
-            script: dist:mac-arm64
-            artifact_pattern: release/*.dmg
           - label: macOS-Intel-x64
             os: macos-15-intel
             script: dist:mac-x64
+            extra_install: ''
+            extra_builder_args: ''
+            artifact_pattern: release/*.dmg
+          - label: macOS-Apple-Silicon-arm64
+            # GitHub の macOS arm64 ランナー混雑回避のため、空いている macos-15-intel から arm64 ネイティブバイナリを同梱してビルド
+            os: macos-15-intel
+            script: dist:mac-arm64
+            extra_install: 'npm install --no-save --force --no-audit --no-fund @img/sharp-darwin-arm64 @img/sharp-libvips-darwin-arm64'
+            extra_builder_args: '-- -c.npmRebuild=false'
             artifact_pattern: release/*.dmg
 
     steps:
@@ -45,10 +52,19 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Install Apple Silicon native sharp binaries
+        if: matrix.extra_install != ''
+        run: ${{ matrix.extra_install }}
+
       - name: Build installer (${{ matrix.label }})
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run ${{ matrix.script }}
+        run: npm run ${{ matrix.script }} ${{ matrix.extra_builder_args }}
+
+      - name: Verify arm64 sharp binary bundled
+        if: matrix.label == 'macOS-Apple-Silicon-arm64'
+        run: |
+          ls -la release/mac-arm64/ShutterVault.app/Contents/Resources/app/node_modules/@img/
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

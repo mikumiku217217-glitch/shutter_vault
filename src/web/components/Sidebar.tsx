@@ -20,7 +20,15 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { DateTreeYear, StatusCounts, StatusFilter, TagItem } from '../../shared/types';
+import {
+  DEFAULT_KEY_BINDINGS,
+  type DateTreeYear,
+  type KeyBindings,
+  type StatusCounts,
+  type StatusFilter,
+  type TagItem,
+} from '../../shared/types';
+import { formatKeyLabel } from './SettingsModal';
 
 export interface DateSelection {
   year?: string;
@@ -35,6 +43,7 @@ interface SidebarProps {
   dateSelection: DateSelection;
   statusFilter: StatusFilter;
   selectedTagId: number | null;
+  keyBindings?: KeyBindings;
   onSelectDate: (sel: DateSelection) => void;
   onSelectStatus: (status: StatusFilter) => void;
   onSelectTag: (tagId: number | null) => void;
@@ -62,6 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   dateSelection,
   statusFilter,
   selectedTagId,
+  keyBindings = DEFAULT_KEY_BINDINGS,
   onSelectDate,
   onSelectStatus,
   onSelectTag,
@@ -78,6 +88,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [addingTag, setAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState('');
   const [newTagColor, setNewTagColor] = useState(TAG_COLORS[0]);
+  const [tagError, setTagError] = useState('');
   const [editingFolderKey, setEditingFolderKey] = useState<string | null>(null);
   const [editingEventName, setEditingEventName] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
@@ -125,9 +136,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const handleAddTag = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTagName.trim()) return;
-    await onCreateTag(newTagName.trim(), newTagColor);
-    setNewTagName('');
-    setAddingTag(false);
+    setTagError('');
+    try {
+      await onCreateTag(newTagName.trim(), newTagColor);
+      setNewTagName('');
+      setAddingTag(false);
+    } catch (err) {
+      setTagError(err instanceof Error ? err.message : 'タグを作成できませんでした');
+    }
+  };
+
+  const handleRemoveTag = async (e: React.MouseEvent, tagId: number) => {
+    e.stopPropagation();
+    setTagError('');
+    try {
+      await onDeleteTag(tagId);
+    } catch (err) {
+      setTagError(err instanceof Error ? err.message : 'タグを削除できませんでした');
+    }
   };
 
   const statusItems: Array<{
@@ -145,19 +171,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       key: 'hide_rejected',
-      label: 'バツ(X)を隠す',
+      label: `バツ(${formatKeyLabel(keyBindings.reject)})を隠す`,
       count: counts.hide_rejected,
       icon: <EyeOff className="w-[15px] h-[15px] text-white/60" />,
     },
     {
       key: 'pick',
-      label: '採用(P)のみ',
+      label: `採用(${formatKeyLabel(keyBindings.pick)})のみ`,
       count: counts.pick,
       icon: <CheckCircle2 className="w-[15px] h-[15px] text-[#30D158]" />,
     },
     {
       key: 'reject',
-      label: 'バツ(X)のみ',
+      label: `バツ(${formatKeyLabel(keyBindings.reject)})のみ`,
       count: counts.reject,
       icon: <XCircle className="w-[15px] h-[15px] text-[#FF453A]" />,
     },
@@ -172,14 +198,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="flex flex-col h-full w-72 apple-sidebar-glass select-none">
       {/* ブランドヘッダー */}
-      <div className="px-4 pt-4 pb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-[10px] bg-gradient-to-b from-[#2c2c34] to-[#1a1a20] border border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_12px_rgba(0,0,0,0.4)] flex items-center justify-center">
-            <Camera className="w-4 h-4 text-[#0A84FF]" />
+      <div className="px-4 pt-4 pb-3.5 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="relative w-9 h-9 rounded-[11px] bg-gradient-to-b from-[#252732] to-[#121319] border border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_6px_18px_-4px_rgba(0,0,0,0.65)] flex items-center justify-center overflow-hidden">
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(96,165,250,0.28),transparent_62%)]" />
+            <Camera className="relative w-4 h-4 text-[#60A5FA] drop-shadow-[0_0_8px_rgba(59,130,246,0.55)]" />
           </div>
           <div>
-            <h1 className="text-[14px] font-semibold apple-title text-white/95">ShutterVault</h1>
-            <p className="text-[11px] text-white/45 tracking-wide">Photo Library</p>
+            <h1 className="text-[14.5px] font-semibold apple-title text-white/95 tracking-[-0.02em]">
+              ShutterVault
+            </h1>
+            <p className="text-[10px] uppercase tracking-[0.14em] text-white/40 font-medium">
+              Photo Studio
+            </p>
           </div>
         </div>
         {onCloseMobile && (
@@ -193,14 +224,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* メインアクション（Apple HIGのシンプルかつ明確なボタン階層） */}
-      <div className="px-3 pb-3 space-y-2 border-b border-white/[0.06]">
+      {/* メインアクション（光学的エッジを持つボタン階層） */}
+      <div className="px-3 pb-3.5 space-y-2 border-b border-white/[0.065]">
         <button
+          data-tour="import-btn"
           onClick={() => {
             onOpenImport();
             onCloseMobile?.();
           }}
-          className="apple-press w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#0A84FF] hover:bg-[#1E90FF] text-white text-[13px] font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_-4px_rgba(10,132,255,0.45)] cursor-pointer"
+          className="apple-press sv-primary-btn w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-[11px] text-white text-[13px] font-medium tracking-[-0.01em] cursor-pointer"
         >
           <Download className="w-4 h-4" />
           写真を取り込む
@@ -208,24 +240,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className="grid grid-cols-2 gap-1.5">
           <button
+            data-tour="cleanup-btn"
             onClick={() => {
               onOpenCleanup();
               onCloseMobile?.();
             }}
-            className="apple-press flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-white/85 text-xs font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] cursor-pointer"
+            className="apple-press sv-secondary-btn flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[10px] text-white/85 text-xs font-medium cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#FFD60A]" />
             整理を確定
           </button>
           <button
+            data-tour="settings-btn"
             onClick={() => {
               onOpenSettings();
               onCloseMobile?.();
             }}
-            className="apple-press flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-white/85 text-xs font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] cursor-pointer"
+            className="apple-press sv-secondary-btn flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[10px] text-white/85 text-xs font-medium cursor-pointer"
           >
             <Settings className="w-3.5 h-3.5 text-[#64D2FF]" />
-            iPhone・設定
+            設定
           </button>
         </div>
       </div>
@@ -233,7 +267,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* スクロール領域 */}
       <div className="flex-1 overflow-y-auto px-3 py-3.5 space-y-6">
         {/* ステータス絞り込み */}
-        <section>
+        <section data-tour="status-nav">
           <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase apple-section-label">
             ライブラリ
           </div>
@@ -245,19 +279,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={item.key}
                   onClick={() => {
                     onSelectStatus(item.key);
+                    if (item.key === 'all' && selectedTagId !== null) {
+                      onSelectTag(null);
+                    }
                     onCloseMobile?.();
                   }}
-                  className={`apple-press w-full flex items-center justify-between px-2.5 py-[7px] rounded-[10px] text-[13px] cursor-pointer ${
-                    active
-                      ? 'bg-white/[0.13] text-white font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
-                      : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
+                  className={`apple-press relative w-full flex items-center justify-between px-2.5 py-[7px] rounded-[9px] text-[13px] cursor-pointer ${
+                    active && (item.key !== 'all' || selectedTagId === null)
+                      ? 'bg-gradient-to-r from-white/[0.11] to-white/[0.05] text-white font-medium border border-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
+                      : 'text-white/70 border border-transparent hover:bg-white/[0.045] hover:text-white/95'
                   }`}
                 >
+                  {active && (item.key !== 'all' || selectedTagId === null) && (
+                    <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#60A5FA] shadow-[0_0_8px_rgba(96,165,250,0.8)]" />
+                  )}
                   <span className="flex items-center gap-2.5">
                     {item.icon}
                     {item.label}
                   </span>
-                  <span className="text-[11px] text-white/40 tabular-nums font-medium">
+                  <span className="sv-mono text-[11px] text-white/40 font-medium">
                     {item.count}
                   </span>
                 </button>
@@ -270,14 +310,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <section>
           <div className="px-2.5 mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase apple-section-label">タグ</span>
-            <button
-              onClick={() => setAddingTag((v) => !v)}
-              className="apple-press p-1 rounded-md text-white/45 hover:text-white hover:bg-white/10 cursor-pointer"
-              title="新しいタグを作成"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              {selectedTagId !== null && (
+                <button
+                  onClick={() => onSelectTag(null)}
+                  className="text-[11px] text-[#0A84FF] hover:text-[#64D2FF] cursor-pointer"
+                >
+                  解除
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setTagError('');
+                  setAddingTag((v) => !v);
+                }}
+                className="apple-press p-1 rounded-md text-white/45 hover:text-white hover:bg-white/10 cursor-pointer"
+                title="新しいタグを作成"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
+
+          {tagError && (
+            <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-[#FF453A]/15 border border-[#FF453A]/35 text-[11px] text-[#FF6961]">
+              {tagError}
+            </div>
+          )}
 
           {addingTag && (
             <form
@@ -322,12 +381,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <div
                   key={tag.id}
-                  className={`group flex items-center justify-between px-2.5 py-[7px] rounded-[10px] text-[13px] transition ${
+                  className={`group relative flex items-center justify-between px-2.5 py-[7px] rounded-[9px] text-[13px] transition ${
                     active
-                      ? 'bg-white/[0.13] text-white font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
-                      : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
+                      ? 'bg-gradient-to-r from-white/[0.11] to-white/[0.05] text-white font-medium border border-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
+                      : 'text-white/70 border border-transparent hover:bg-white/[0.045] hover:text-white/95'
                   }`}
                 >
+                  {active && (
+                    <span
+                      className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full"
+                      style={{
+                        backgroundColor: tag.color,
+                        boxShadow: `0 0 8px ${tag.color}`,
+                      }}
+                    />
+                  )}
                   <button
                     onClick={() => {
                       onSelectTag(active ? null : tag.id);
@@ -339,12 +407,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <span>{tag.name}</span>
                   </button>
                   <div className="flex items-center gap-1">
-                    <span className="text-[11px] text-white/40 tabular-nums font-medium">
+                    <span className="sv-mono text-[11px] text-white/40 font-medium">
                       {tag.count ?? 0}
                     </span>
                     <button
-                      onClick={() => void onDeleteTag(tag.id)}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-white/40 hover:text-[#FF453A] transition cursor-pointer"
+                      onClick={(e) => void handleRemoveTag(e, tag.id)}
+                      className="opacity-60 sm:opacity-0 group-hover:opacity-100 p-0.5 rounded text-white/45 hover:text-[#FF453A] transition cursor-pointer"
                       title="タグを削除"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -381,17 +449,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onSelectDate({});
                   onCloseMobile?.();
                 }}
-                className={`apple-press w-full flex items-center justify-between px-2.5 py-[7px] rounded-[10px] text-[13px] cursor-pointer ${
+                className={`apple-press relative w-full flex items-center justify-between px-2.5 py-[7px] rounded-[9px] text-[13px] cursor-pointer ${
                   !dateSelection.year
-                    ? 'bg-white/[0.13] text-white font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
-                    : 'text-white/75 hover:bg-white/[0.06]'
+                    ? 'bg-gradient-to-r from-white/[0.11] to-white/[0.05] text-white font-medium border border-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
+                    : 'text-white/70 border border-transparent hover:bg-white/[0.045] hover:text-white/95'
                 }`}
               >
+                {!dateSelection.year && (
+                  <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#60A5FA] shadow-[0_0_8px_rgba(96,165,250,0.8)]" />
+                )}
                 <span className="flex items-center gap-2.5">
-                  <Calendar className="w-3.5 h-3.5 text-[#0A84FF]" />
+                  <Calendar className="w-3.5 h-3.5 text-[#60A5FA]" />
                   すべての期間
                 </span>
-                <span className="text-[11px] text-white/40 tabular-nums font-medium">
+                <span className="sv-mono text-[11px] text-white/40 font-medium">
                   {counts.all}
                 </span>
               </button>

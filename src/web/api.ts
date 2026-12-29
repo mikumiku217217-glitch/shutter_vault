@@ -4,8 +4,11 @@ import type {
   CleanupPreview,
   CleanupResult,
   DateTreeYear,
+  GpsScanResult,
   ImportJobStatus,
   ImportPreviewResult,
+  MapSearchResult,
+  MediaFilter,
   NetworkInfo,
   PhotoItem,
   PhotoStatus,
@@ -28,9 +31,13 @@ declare global {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
+    headers: { ...headers, ...(init?.headers || {}) },
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
@@ -46,6 +53,7 @@ export const api = {
     year?: string;
     month?: string;
     dateFolder?: string;
+    mediaType?: MediaFilter;
     statusFilter?: StatusFilter;
     tagId?: number;
     minRating?: number;
@@ -56,6 +64,7 @@ export const api = {
     if (params.year) sp.set('year', params.year);
     if (params.month) sp.set('month', params.month);
     if (params.dateFolder) sp.set('dateFolder', params.dateFolder);
+    if (params.mediaType && params.mediaType !== 'all') sp.set('mediaType', params.mediaType);
     if (params.statusFilter) sp.set('statusFilter', params.statusFilter);
     if (params.tagId) sp.set('tagId', String(params.tagId));
     if (params.minRating) sp.set('minRating', String(params.minRating));
@@ -147,6 +156,47 @@ export const api = {
     }),
 
   checkUpdate: () => request<UpdateCheckResult>('/api/update-check'),
+
+  syncLibrary: () =>
+    request<{
+      removedPhotos: number;
+      updatedPaths: number;
+      removedCaches: number;
+      addedPhotos: number;
+      changed: boolean;
+    }>('/api/sync', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  updatePhotoLocation: (
+    id: number,
+    body: { latitude: number | null; longitude: number | null; locationName?: string | null },
+  ) =>
+    request<PhotoItem>(`/api/photos/${id}/location`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  batchUpdatePhotoLocation: (body: {
+    ids: number[];
+    latitude: number | null;
+    longitude: number | null;
+    locationName?: string | null;
+  }) =>
+    request<{ ok: boolean; updated: number }>('/api/photos/location/batch', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  scanExistingGps: () =>
+    request<GpsScanResult>('/api/map/scan-gps', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  searchMapPlaces: (q: string) =>
+    request<MapSearchResult[]>(`/api/map/search?q=${encodeURIComponent(q)}`),
 };
 
 export function formatBytes(bytes: number): string {
@@ -166,4 +216,20 @@ export function getPreviewUrl(photo: PhotoItem): string {
   if (photo.previewFile) return `/media/preview/${encodeURIComponent(photo.previewFile)}`;
   if (photo.thumbFile) return `/media/thumb/${encodeURIComponent(photo.thumbFile)}`;
   return '';
+}
+
+export function getVideoStreamUrl(photo: PhotoItem): string {
+  return `/api/photos/${photo.id}/video`;
+}
+
+export function formatDuration(sec: number | null | undefined): string {
+  if (sec == null || !Number.isFinite(sec) || sec <= 0) return '';
+  const rounded = Math.round(sec);
+  const h = Math.floor(rounded / 3600);
+  const m = Math.floor((rounded % 3600) / 60);
+  const s = rounded % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
 }

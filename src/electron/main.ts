@@ -5,6 +5,7 @@ import path from 'node:path';
 
 let mainWindow: BrowserWindow | null = null;
 let serverProcess: ChildProcess | null = null;
+let isQuitting = false;
 const SERVER_PORT = Number(process.env.SHUTTER_VAULT_PORT || 3847);
 const SERVER_URL = `http://127.0.0.1:${SERVER_PORT}`;
 
@@ -66,11 +67,38 @@ function startBackendServer(): void {
   });
 }
 
-function stopBackendServer(): void {
-  if (serverProcess && !serverProcess.killed) {
-    serverProcess.kill('SIGTERM');
-    serverProcess = null;
-  }
+function stopBackendServer(): Promise<void> {
+  return new Promise((resolve) => {
+    if (!serverProcess || serverProcess.killed || serverProcess.exitCode !== null) {
+      serverProcess = null;
+      resolve();
+      return;
+    }
+    const proc = serverProcess;
+    const timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      serverProcess = null;
+      resolve();
+    }, 2500);
+
+    proc.once('exit', () => {
+      clearTimeout(timer);
+      serverProcess = null;
+      resolve();
+    });
+
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      clearTimeout(timer);
+      serverProcess = null;
+      resolve();
+    }
+  });
 }
 
 function resolveWindowIcon(): string | undefined {
@@ -161,11 +189,17 @@ if (gotTheLock) {
   });
 
   app.on('window-all-closed', () => {
-    stopBackendServer();
     app.quit();
   });
 
-  app.on('before-quit', () => {
-    stopBackendServer();
+  app.on('before-quit', (e) => {
+    if (isQuitting) return;
+    if (serverProcess && !serverProcess.killed && serverProcess.exitCode === null) {
+      e.preventDefault();
+      isQuitting = true;
+      void stopBackendServer().finally(() => {
+        app.quit();
+      });
+    }
   });
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AppSettings } from '../shared/types.js';
+import { DEFAULT_KEY_BINDINGS, type AppSettings, type KeyBindings } from '../shared/types.js';
 
 function getDefaultPaths(): { photosDir: string; dataDir: string; configFile: string } {
   // Windows の既存 D:\Antigravity 環境がある場合はそのまま引き継ぐ
@@ -42,12 +42,29 @@ function getDefaultPaths(): { photosDir: string; dataDir: string; configFile: st
   };
 }
 
+function pickKey(val: string | undefined, fallback: string): string {
+  if (typeof val !== 'string' || val.length === 0) return fallback;
+  return val === ' ' ? ' ' : val.trim() || fallback;
+}
+
+function normalizeKeyBindings(input?: Partial<KeyBindings>): KeyBindings {
+  return {
+    pick: pickKey(input?.pick, DEFAULT_KEY_BINDINGS.pick),
+    reject: pickKey(input?.reject, DEFAULT_KEY_BINDINGS.reject),
+    clear: pickKey(input?.clear, DEFAULT_KEY_BINDINGS.clear),
+    prev: pickKey(input?.prev, DEFAULT_KEY_BINDINGS.prev),
+    next: pickKey(input?.next, DEFAULT_KEY_BINDINGS.next),
+    toggleInfo: pickKey(input?.toggleInfo, DEFAULT_KEY_BINDINGS.toggleInfo),
+  };
+}
+
 function createDefaultSettings(): AppSettings {
   const { photosDir, dataDir } = getDefaultPaths();
   return {
     photosDir,
     dataDir,
     port: 3847,
+    keyBindings: { ...DEFAULT_KEY_BINDINGS },
   };
 }
 
@@ -79,6 +96,7 @@ export function loadSettings(): AppSettings {
         photosDir: parsed.photosDir || defaults.photosDir,
         dataDir: parsed.dataDir || defaults.dataDir,
         port: typeof parsed.port === 'number' && parsed.port > 0 ? parsed.port : defaults.port,
+        keyBindings: normalizeKeyBindings(parsed.keyBindings),
       };
       ensureDirectories(merged);
       return merged;
@@ -97,6 +115,10 @@ export function saveSettings(next: Partial<AppSettings>): AppSettings {
     photosDir: next.photosDir?.trim() || current.photosDir,
     dataDir: next.dataDir?.trim() || current.dataDir,
     port: typeof next.port === 'number' && next.port > 0 ? next.port : current.port,
+    keyBindings: normalizeKeyBindings({
+      ...current.keyBindings,
+      ...(next.keyBindings || {}),
+    }),
   };
   ensureDirectories(merged);
   fs.mkdirSync(path.dirname(configFile), { recursive: true });

@@ -8,6 +8,7 @@ import fastifyStatic from '@fastify/static';
 import type {
   AppSettings,
   CleanupOptions,
+  MediaFilter,
   NetworkEndpoint,
   NetworkInfo,
   PhotoStatus,
@@ -29,8 +30,9 @@ import {
   startImportJob,
 } from './importer.js';
 import { executeCleanup, getCleanupPreview } from './cleanup.js';
-import { shutdownExiftool } from './media.js';
+import { extractMetadata, getVideoMimeType, shutdownExiftool } from './media.js';
 import { checkForUpdates } from './updater.js';
+import { LibraryWatcher, syncAndIngestLibrary, syncLibraryFiles } from './sync.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -76,14 +78,87 @@ function getNetworkInfo(port: number): NetworkInfo {
   };
 }
 
+function buildContentDisposition(fileName: string): string {
+  const asciiFallback = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+  const utf8Encoded = encodeURIComponent(fileName);
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`;
+}
+
 async function main() {
   let settings: AppSettings = loadSettings();
   let db = new PhotoDatabase(getDbPath(settings));
+
+  // SSE（Server-Sent Events）クライアント管理：変更時に画面移動なしで自動更新を通知
+  const sseClients = new Set<import('node:http').ServerResponse>();
+  const broadcastChange = (reason: string) => {
+    const payload = `event: library-changed\ndata: ${JSON.stringify({ reason, ts: Date.now() })}\n\n`;
+    for (const res of sseClients) {
+      try {
+        res.write(payload);
+      } catch {
+        sseClients.delete(res);
+      }
+    }
+  };
+
+  // 起動時にローカルファイル削除の同期＋直接投入された未登録ファイルの自動取り込みをバックグラウンド実行
+  syncLibraryFiles(db, settings);
+  void syncAndIngestLibrary(db, settings, broadcastChange);
+
+  const watcher = new LibraryWatcher(() => {
+    void syncAndIngestLibrary(db, settings, broadcastChange).then((res) => {
+      if (res.changed && res.addedPhotos === 0) {
+        broadcastChange('fs-watch');
+      }
+    });
+  });
+  const refreshWatchRoots = () => {
+    watcher.updateRoots(db.getWatchedRootDirs(settings.photosDir));
+  };
+  refreshWatchRoots();
 
   const app = Fastify({ logger: false });
   await app.register(cors, { origin: true });
 
   app.get('/api/health', async () => ({ ok: true, port: settings.port }));
+
+  // リアルタイム自動更新ストリーム (SSE)
+  app.get('/api/events', async (req, reply) => {
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    sseClients.add(res);
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        sseClients.delete(res);
+      }
+    }, 25000);
+
+    req.raw.on('close', () => {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    });
+  });
+
+  // ローカルファイルとキャッシュの即時双方向同期API（削除検知＋直接投入ファイルの自動読み込み）
+  app.post('/api/sync', async () => {
+    const result = await syncAndIngestLibrary(db, settings, broadcastChange);
+    refreshWatchRoots();
+    if (result.changed && result.addedPhotos === 0) {
+      broadcastChange('sync');
+    }
+    return result;
+  });
 
   app.get('/api/update-check', async () => checkForUpdates());
 
@@ -100,6 +175,10 @@ async function main() {
       db.close();
       db = new PhotoDatabase(nextDbPath);
     }
+    syncLibraryFiles(db, settings);
+    refreshWatchRoots();
+    broadcastChange('settings');
+    void syncAndIngestLibrary(db, settings, broadcastChange);
     return settings;
   });
 
@@ -114,6 +193,7 @@ async function main() {
       year: q.year || undefined,
       month: q.month || undefined,
       dateFolder: q.dateFolder || undefined,
+      mediaType: (q.mediaType as MediaFilter) || 'all',
       statusFilter: (q.statusFilter as StatusFilter) || 'all',
       tagId: q.tagId ? Number(q.tagId) : undefined,
       minRating: q.minRating ? Number(q.minRating) : undefined,
@@ -129,7 +209,125 @@ async function main() {
     if (!updated) {
       return reply.code(404).send({ error: '写真が見つかりません' });
     }
+    broadcastChange('photo-updated');
     return updated;
+  });
+
+  // 1枚の位置情報（手動ピン留め・解除）
+  app.patch('/api/photos/:id/location', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as {
+      latitude: number | null;
+      longitude: number | null;
+      locationName?: string | null;
+    };
+    const updated = db.updatePhotoLocation(Number(id), {
+      latitude: typeof body.latitude === 'number' ? Number(body.latitude.toFixed(6)) : null,
+      longitude: typeof body.longitude === 'number' ? Number(body.longitude.toFixed(6)) : null,
+      locationName: body.locationName ?? null,
+    });
+    if (!updated) {
+      return reply.code(404).send({ error: '写真が見つかりません' });
+    }
+    broadcastChange('location-updated');
+    return updated;
+  });
+
+  // 複数枚まとめて位置情報を手動ピン留め
+  app.post('/api/photos/location/batch', async (req, reply) => {
+    const body = req.body as {
+      ids?: number[];
+      latitude: number | null;
+      longitude: number | null;
+      locationName?: string | null;
+    };
+    if (!Array.isArray(body.ids) || body.ids.length === 0) {
+      return reply.code(400).send({ error: '対象の写真を選択してください' });
+    }
+    const updated = db.batchUpdatePhotoLocation(body.ids.map(Number), {
+      latitude: typeof body.latitude === 'number' ? Number(body.latitude.toFixed(6)) : null,
+      longitude: typeof body.longitude === 'number' ? Number(body.longitude.toFixed(6)) : null,
+      locationName: body.locationName ?? null,
+    });
+    broadcastChange('location-updated');
+    return { ok: true, updated };
+  });
+
+  // 既存の取り込み済み写真・動画から GPS 情報を一括読み取り
+  app.post('/api/map/scan-gps', async () => {
+    const targets = db.getPhotosMissingGps();
+    let scanned = 0;
+    let updated = 0;
+
+    for (const p of targets) {
+      const candidates = [p.rawPath, p.jpegPath, p.videoPath].filter(
+        (fp): fp is string => Boolean(fp && fs.existsSync(fp)),
+      );
+      if (candidates.length === 0) continue;
+      scanned += 1;
+
+      for (const fp of candidates) {
+        try {
+          const meta = await extractMetadata(fp);
+          if (meta.latitude != null && meta.longitude != null) {
+            db.updatePhotoLocation(p.id, {
+              latitude: meta.latitude,
+              longitude: meta.longitude,
+              locationName: p.locationName,
+            });
+            updated += 1;
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (updated > 0) {
+      broadcastChange('gps-scanned');
+    }
+
+    return {
+      scanned,
+      updated,
+      totalWithGps: db.countPhotosWithGps(),
+    };
+  });
+
+  // 地名検索（OpenStreetMap Nominatim 無料ジオコーディング）
+  app.get('/api/map/search', async (req, reply) => {
+    const q = ((req.query as { q?: string }).q || '').trim();
+    if (!q) return [];
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=ja&q=${encodeURIComponent(q)}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': 'ShutterVault/1.0.3 (Desktop Photo Organizer)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return [];
+      const rows = (await res.json()) as Array<{
+        display_name: string;
+        lat: string;
+        lon: string;
+      }>;
+      return rows
+        .map((r) => ({
+          displayName: r.display_name,
+          lat: Number(r.lat),
+          lon: Number(r.lon),
+        }))
+        .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+    } catch {
+      return reply.code(200).send([]);
+    }
   });
 
   app.post('/api/photos/:id/tags/:tagId', async (req, reply) => {
@@ -138,6 +336,7 @@ async function main() {
     if (!updated) {
       return reply.code(404).send({ error: '写真が見つかりません' });
     }
+    broadcastChange('photo-tag-toggled');
     return updated;
   });
 
@@ -148,7 +347,7 @@ async function main() {
       return reply.code(404).send({ error: 'RAWファイルが見つかりません' });
     }
     const fileName = path.basename(photo.rawPath);
-    reply.header('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
+    reply.header('Content-Disposition', buildContentDisposition(fileName));
     reply.header('Content-Type', 'application/octet-stream');
     return reply.send(fs.createReadStream(photo.rawPath));
   });
@@ -175,9 +374,70 @@ async function main() {
     }
 
     const fileName = `${photo.baseName}.jpg`;
-    reply.header('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
+    reply.header('Content-Disposition', buildContentDisposition(fileName));
     reply.header('Content-Type', 'image/jpeg');
     return reply.send(fs.createReadStream(targetPath));
+  });
+
+  // 高画質オリジナル動画の HTTP Range (206) 軽量ストリーミング配信
+  app.get('/api/photos/:id/video', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const photo = db.getPhotoById(Number(id));
+    if (!photo || !photo.videoPath || !fs.existsSync(photo.videoPath)) {
+      return reply.code(404).send({ error: '動画ファイルが見つかりません' });
+    }
+
+    const stat = fs.statSync(photo.videoPath);
+    const fileSize = stat.size;
+    const mimeType = getVideoMimeType(photo.videoPath);
+    const rangeHeader = req.headers.range;
+
+    if (rangeHeader) {
+      const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+      if (!match) {
+        reply.code(416).header('Content-Range', `bytes */${fileSize}`);
+        return reply.send();
+      }
+
+      const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+      // 終端未指定時は 4MB チャンクで返すことで大容量動画でも読み込みとメモリを軽量化
+      const MAX_CHUNK = 4 * 1024 * 1024;
+      const requestedEnd = match[2] ? Number.parseInt(match[2], 10) : Math.min(start + MAX_CHUNK - 1, fileSize - 1);
+      const end = Math.min(requestedEnd, fileSize - 1);
+
+      if (Number.isNaN(start) || Number.isNaN(end) || start >= fileSize || start > end) {
+        reply.code(416).header('Content-Range', `bytes */${fileSize}`);
+        return reply.send();
+      }
+
+      const chunkSize = end - start + 1;
+      reply.code(206);
+      reply.header('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+      reply.header('Accept-Ranges', 'bytes');
+      reply.header('Content-Length', chunkSize);
+      reply.header('Content-Type', mimeType);
+      reply.header('Cache-Control', 'private, max-age=3600');
+      return reply.send(fs.createReadStream(photo.videoPath, { start, end }));
+    }
+
+    reply.code(200);
+    reply.header('Accept-Ranges', 'bytes');
+    reply.header('Content-Length', fileSize);
+    reply.header('Content-Type', mimeType);
+    reply.header('Cache-Control', 'private, max-age=3600');
+    return reply.send(fs.createReadStream(photo.videoPath));
+  });
+
+  app.get('/api/photos/:id/download/video', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const photo = db.getPhotoById(Number(id));
+    if (!photo || !photo.videoPath || !fs.existsSync(photo.videoPath)) {
+      return reply.code(404).send({ error: '動画ファイルが見つかりません' });
+    }
+    const fileName = path.basename(photo.videoPath);
+    reply.header('Content-Disposition', buildContentDisposition(fileName));
+    reply.header('Content-Type', getVideoMimeType(photo.videoPath));
+    return reply.send(fs.createReadStream(photo.videoPath));
   });
 
   app.get('/api/tags', async () => db.listTags());
@@ -186,17 +446,21 @@ async function main() {
     const body = req.body as { name?: string; color?: string };
     try {
       const tag = db.createTag(body.name || '', body.color || '#60a5fa');
+      broadcastChange('tag-created');
       return reply.code(201).send(tag);
     } catch (err) {
-      return reply.code(400).send({
-        error: err instanceof Error ? err.message : 'タグを作成できませんでした',
-      });
+      const rawMsg = err instanceof Error ? err.message : '';
+      const message = rawMsg.includes('UNIQUE')
+        ? '同じ名前のタグがすでに存在します'
+        : rawMsg || 'タグを作成できませんでした';
+      return reply.code(400).send({ error: message });
     }
   });
 
   app.delete('/api/tags/:id', async (req) => {
     const { id } = req.params as { id: string };
     db.deleteTag(Number(id));
+    broadcastChange('tag-deleted');
     return { ok: true };
   });
 
@@ -245,19 +509,33 @@ async function main() {
       settings,
       db,
       inPlace: false,
+      onFinished: () => {
+        refreshWatchRoots();
+        broadcastChange('import-done');
+      },
     });
   });
 
   app.post('/api/import/scan', async () => {
+    syncLibraryFiles(db, settings);
+    refreshWatchRoots();
+    broadcastChange('scan-sync');
     return startImportJob({
       sourceDir: settings.photosDir,
       settings,
       db,
       inPlace: true,
+      onFinished: () => {
+        refreshWatchRoots();
+        broadcastChange('scan-done');
+      },
     });
   });
 
-  app.get('/api/cleanup/preview', async () => getCleanupPreview(db));
+  app.get('/api/cleanup/preview', async () => {
+    syncLibraryFiles(db, settings);
+    return getCleanupPreview(db);
+  });
 
   app.post('/api/cleanup/execute', async (req) => {
     const body = (req.body || {}) as Partial<CleanupOptions>;
@@ -265,7 +543,10 @@ async function main() {
       deleteRejected: body.deleteRejected ?? true,
       keepMode: body.keepMode ?? 'delete_jpeg',
     };
-    return executeCleanup(db, settings, options);
+    const res = await executeCleanup(db, settings, options);
+    refreshWatchRoots();
+    broadcastChange('cleanup');
+    return res;
   });
 
   app.post('/api/folders/rename', async (req, reply) => {
@@ -327,6 +608,8 @@ async function main() {
       newDirPath,
     );
 
+    refreshWatchRoots();
+    broadcastChange('folder-renamed');
     return { ok: true, newDateFolder, updatedCount };
   });
 
@@ -376,6 +659,15 @@ async function main() {
   console.log(`[ShutterVault] Server listening on http://0.0.0.0:${port}`);
 
   const cleanupAndExit = async () => {
+    watcher.close();
+    for (const res of sseClients) {
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+    }
+    sseClients.clear();
     await app.close();
     await shutdownExiftool();
     db.close();

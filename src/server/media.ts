@@ -1,8 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { exiftool, ExifDateTime } from 'exiftool-vendored';
+import ffmpegStatic from 'ffmpeg-static';
+
+const execFileAsync = promisify(execFile);
 
 export const RAW_EXTENSIONS = new Set([
   '.cr3',
@@ -17,6 +22,17 @@ export const RAW_EXTENSIONS = new Set([
 
 export const JPEG_EXTENSIONS = new Set(['.jpg', '.jpeg']);
 
+export const VIDEO_EXTENSIONS = new Set([
+  '.mp4',
+  '.mov',
+  '.m4v',
+  '.webm',
+  '.mkv',
+  '.avi',
+  '.mts',
+  '.m2ts',
+]);
+
 export function isRawFile(filePath: string): boolean {
   return RAW_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
@@ -25,8 +41,33 @@ export function isJpegFile(filePath: string): boolean {
   return JPEG_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
+export function isVideoFile(filePath: string): boolean {
+  return VIDEO_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
 export function isSupportedPhotoFile(filePath: string): boolean {
-  return isRawFile(filePath) || isJpegFile(filePath);
+  return isRawFile(filePath) || isJpegFile(filePath) || isVideoFile(filePath);
+}
+
+export function getVideoMimeType(filePath: string): string {
+  switch (path.extname(filePath).toLowerCase()) {
+    case '.mp4':
+    case '.m4v':
+      return 'video/mp4';
+    case '.mov':
+      return 'video/quicktime';
+    case '.webm':
+      return 'video/webm';
+    case '.mkv':
+      return 'video/x-matroska';
+    case '.avi':
+      return 'video/x-msvideo';
+    case '.mts':
+    case '.m2ts':
+      return 'video/mp2t';
+    default:
+      return 'video/mp4';
+  }
 }
 
 export interface ExtractedExif {
@@ -43,6 +84,9 @@ export interface ExtractedExif {
   iso: number | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
+  latitude: number | null;
+  longitude: number | null;
 }
 
 function pad2(n: number): string {
@@ -78,6 +122,29 @@ function formatFocalLength(val: unknown): string | null {
   return str.endsWith('mm') ? str : `${str}mm`;
 }
 
+function parseDurationSec(val: unknown): number | null {
+  if (val == null) return null;
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return Number(val.toFixed(2));
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    const secMatch = trimmed.match(/^([\d.]+)\s*s$/i);
+    if (secMatch) {
+      const n = Number(secMatch[1]);
+      return Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : null;
+    }
+    const hmsMatch = trimmed.match(/^(\d+):(\d+):([\d.]+)$/);
+    if (hmsMatch) {
+      const total = Number(hmsMatch[1]) * 3600 + Number(hmsMatch[2]) * 60 + Number(hmsMatch[3]);
+      return Number.isFinite(total) && total > 0 ? Number(total.toFixed(2)) : null;
+    }
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) return Number(num.toFixed(2));
+  }
+  return null;
+}
+
 export async function extractMetadata(filePath: string): Promise<ExtractedExif> {
   let date = new Date();
   try {
@@ -96,10 +163,18 @@ export async function extractMetadata(filePath: string): Promise<ExtractedExif> 
   let iso: number | null = null;
   let width: number | null = null;
   let height: number | null = null;
+  let durationSec: number | null = null;
+  let latitude: number | null = null;
+  let longitude: number | null = null;
 
   try {
-    const tags = await exiftool.read(filePath);
-    const dt = tags.DateTimeOriginal || tags.CreateDate || tags.ModifyDate;
+    const tags = (await exiftool.read(filePath)) as Record<string, unknown>;
+    const dt =
+      tags.DateTimeOriginal ||
+      tags.MediaCreateDate ||
+      tags.CreateDate ||
+      tags.TrackCreateDate ||
+      tags.ModifyDate;
     if (dt instanceof ExifDateTime) {
       date = dt.toDate();
     } else if (typeof dt === 'string') {
@@ -122,6 +197,20 @@ export async function extractMetadata(filePath: string): Promise<ExtractedExif> 
     iso = typeof tags.ISO === 'number' ? Math.round(tags.ISO) : null;
     width = typeof tags.ImageWidth === 'number' ? tags.ImageWidth : null;
     height = typeof tags.ImageHeight === 'number' ? tags.ImageHeight : null;
+    durationSec = parseDurationSec(tags.Duration ?? tags.MediaDuration ?? tags.TrackDuration);
+
+    const rawLat = typeof tags.GPSLatitude === 'number' ? tags.GPSLatitude : Number(tags.GPSLatitude);
+    const rawLon = typeof tags.GPSLongitude === 'number' ? tags.GPSLongitude : Number(tags.GPSLongitude);
+    if (
+      Number.isFinite(rawLat) &&
+      Number.isFinite(rawLon) &&
+      Math.abs(rawLat) <= 90 &&
+      Math.abs(rawLon) <= 180 &&
+      !(rawLat === 0 && rawLon === 0)
+    ) {
+      latitude = Number(rawLat.toFixed(6));
+      longitude = Number(rawLon.toFixed(6));
+    }
   } catch {
     // fallback to file mtime
   }
@@ -148,7 +237,109 @@ export async function extractMetadata(filePath: string): Promise<ExtractedExif> 
     iso,
     width,
     height,
+    durationSec,
+    latitude,
+    longitude,
   };
+}
+
+function resolveFfmpegPath(): string | null {
+  if (typeof ffmpegStatic === 'string' && fs.existsSync(ffmpegStatic)) {
+    return ffmpegStatic;
+  }
+  return null;
+}
+
+async function extractVideoPosterFrame(
+  videoPath: string,
+  outJpgPath: string,
+  durationSec: number | null,
+): Promise<boolean> {
+  const ffmpegBin = resolveFfmpegPath();
+  if (!ffmpegBin) return false;
+
+  const seekSec = durationSec && durationSec > 1.5 ? '0.5' : '0';
+  const attempts = seekSec === '0' ? ['0'] : [seekSec, '0'];
+
+  for (const ss of attempts) {
+    try {
+      await execFileAsync(
+        ffmpegBin,
+        [
+          '-y',
+          '-ss',
+          ss,
+          '-i',
+          videoPath,
+          '-frames:v',
+          '1',
+          '-q:v',
+          '2',
+          outJpgPath,
+        ],
+        { timeout: 20000, windowsHide: true },
+      );
+      if (fs.existsSync(outJpgPath) && fs.statSync(outJpgPath).size > 0) {
+        return true;
+      }
+    } catch {
+      // try fallback seek time
+    }
+  }
+  return false;
+}
+
+export async function generateVideoCaches(options: {
+  cacheKey: string;
+  videoPath: string;
+  durationSec: number | null;
+  thumbnailsDir: string;
+  previewsDir: string;
+  tmpDir: string;
+}): Promise<{ thumbFile: string | null; previewFile: string | null; width?: number; height?: number }> {
+  const { cacheKey, videoPath, durationSec, thumbnailsDir, previewsDir, tmpDir } = options;
+  const safeHash = crypto.createHash('sha1').update(cacheKey).digest('hex').slice(0, 16);
+  const thumbFile = `${safeHash}.webp`;
+  const previewFile = `${safeHash}.jpg`;
+  const thumbDest = path.join(thumbnailsDir, thumbFile);
+  const previewDest = path.join(previewsDir, previewFile);
+  const tmpFrame = path.join(tmpDir, `${safeHash}_${Date.now()}.jpg`);
+
+  try {
+    const extracted = await extractVideoPosterFrame(videoPath, tmpFrame, durationSec);
+    if (!extracted) {
+      return { thumbFile: null, previewFile: null };
+    }
+
+    const meta = await sharp(tmpFrame, { failOn: 'none' }).rotate().metadata();
+
+    await sharp(tmpFrame, { failOn: 'none' })
+      .rotate()
+      .resize({ width: 520, height: 520, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 82 })
+      .toFile(thumbDest);
+
+    await sharp(tmpFrame, { failOn: 'none' })
+      .rotate()
+      .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 86, mozjpeg: true })
+      .toFile(previewDest);
+
+    return {
+      thumbFile,
+      previewFile,
+      width: meta.width,
+      height: meta.height,
+    };
+  } finally {
+    if (fs.existsSync(tmpFrame)) {
+      try {
+        fs.unlinkSync(tmpFrame);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export async function generateCaches(options: {

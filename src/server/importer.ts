@@ -6,6 +6,7 @@ import type {
   ImportDateGroup,
   ImportJobStatus,
   ImportPreviewResult,
+  MediaType,
   SdCardInfo,
 } from '../shared/types.js';
 import type { PhotoDatabase } from './db.js';
@@ -13,15 +14,19 @@ import { getPreviewsDir, getThumbnailsDir, getTmpDir } from './config.js';
 import {
   extractMetadata,
   generateCaches,
+  generateVideoCaches,
   isJpegFile,
   isRawFile,
   isSupportedPhotoFile,
+  isVideoFile,
 } from './media.js';
 
 interface FilePair {
+  mediaType: MediaType;
   baseName: string;
   rawPath: string | null;
   jpegPath: string | null;
+  videoPath: string | null;
 }
 
 let currentJob: ImportJobStatus = {
@@ -46,35 +51,37 @@ function pad2(n: number): string {
 /**
  * ファイル先頭のEXIF文字列（YYYY:MM:DD HH:MM:SS）を高速抽出し、
  * 取得できない場合はファイルの更新日時(mtime)から YYYY-MM-DD を返す。
- * SDカードの数百枚を0.1秒程度で日付仕分けするために使用する。
  */
 function getFastDateKey(pair: FilePair): string {
-  const candidates = [pair.jpegPath, pair.rawPath].filter((p): p is string => Boolean(p));
+  if (pair.mediaType === 'photo') {
+    const candidates = [pair.jpegPath, pair.rawPath].filter((p): p is string => Boolean(p));
 
-  for (const filePath of candidates) {
-    try {
-      const fd = fs.openSync(filePath, 'r');
+    for (const filePath of candidates) {
       try {
-        const buf = Buffer.alloc(65536);
-        const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
-        if (bytesRead > 0) {
-          const text = buf.subarray(0, bytesRead).toString('latin1');
-          const matches = text.match(/\b(19\d{2}|20\d{2}):(0[1-9]|1[0-2]):(0[1-9]|[12]\d|3[01]) \d{2}:\d{2}:\d{2}\b/g);
-          if (matches && matches.length > 0) {
-            // EXIFでは通常 1番目がModifyDate、2番目以降にDateTimeOriginalが入るため末尾寄りを優先
-            const chosen = matches.length >= 2 ? matches[1] : matches[0];
-            return chosen.slice(0, 10).replace(/:/g, '-');
+        const fd = fs.openSync(filePath, 'r');
+        try {
+          const buf = Buffer.alloc(65536);
+          const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+          if (bytesRead > 0) {
+            const text = buf.subarray(0, bytesRead).toString('latin1');
+            const matches = text.match(
+              /\b(19\d{2}|20\d{2}):(0[1-9]|1[0-2]):(0[1-9]|[12]\d|3[01]) \d{2}:\d{2}:\d{2}\b/g,
+            );
+            if (matches && matches.length > 0) {
+              const chosen = matches.length >= 2 ? matches[1] : matches[0];
+              return chosen.slice(0, 10).replace(/:/g, '-');
+            }
           }
+        } finally {
+          fs.closeSync(fd);
         }
-      } finally {
-        fs.closeSync(fd);
+      } catch {
+        // fallback to mtime
       }
-    } catch {
-      // fallback to mtime
     }
   }
 
-  const primary = pair.rawPath || pair.jpegPath;
+  const primary = pair.videoPath || pair.rawPath || pair.jpegPath;
   if (primary) {
     try {
       const d = fs.statSync(primary).mtime;
@@ -115,11 +122,23 @@ function groupIntoPairs(files: string[]): FilePair[] {
     const dir = path.dirname(filePath);
     const ext = path.extname(filePath);
     const baseName = path.basename(filePath, ext);
-    const key = `${dir.toLowerCase()}::${baseName.toLowerCase()}`;
 
+    if (isVideoFile(filePath)) {
+      const key = `video::${dir.toLowerCase()}::${path.basename(filePath).toLowerCase()}`;
+      map.set(key, {
+        mediaType: 'video',
+        baseName,
+        rawPath: null,
+        jpegPath: null,
+        videoPath: filePath,
+      });
+      continue;
+    }
+
+    const key = `photo::${dir.toLowerCase()}::${baseName.toLowerCase()}`;
     let pair = map.get(key);
     if (!pair) {
-      pair = { baseName, rawPath: null, jpegPath: null };
+      pair = { mediaType: 'photo', baseName, rawPath: null, jpegPath: null, videoPath: null };
       map.set(key, pair);
     }
 
@@ -151,6 +170,7 @@ export function previewImportSource(sourceDir: string, db: PhotoDatabase): Impor
         existingPairs: 0,
         rawCount: 0,
         jpegCount: 0,
+        videoCount: 0,
       };
       byDate.set(date, group);
     }
@@ -158,8 +178,9 @@ export function previewImportSource(sourceDir: string, db: PhotoDatabase): Impor
     group.totalPairs += 1;
     if (pair.rawPath) group.rawCount += 1;
     if (pair.jpegPath) group.jpegCount += 1;
+    if (pair.videoPath) group.videoCount += 1;
 
-    const primary = pair.rawPath || pair.jpegPath;
+    const primary = pair.videoPath || pair.rawPath || pair.jpegPath;
     let isExisting = false;
     if (primary) {
       try {
@@ -192,14 +213,23 @@ export function detectSdCards(): SdCardInfo[] {
   if (process.platform === 'win32') {
     const letters = 'DEFGHIJKLMNOPQRSTUVWXYZ'.split('');
     for (const letter of letters) {
+      const rootPath = `${letter}:\\`;
       const dcimPath = `${letter}:\\DCIM`;
+      const sonyClipPath = `${letter}:\\PRIVATE\\M4ROOT\\CLIP`;
       try {
-        if (fs.existsSync(dcimPath) && fs.statSync(dcimPath).isDirectory()) {
-          const files = collectPhotoFiles(dcimPath);
+        const hasDcim = fs.existsSync(dcimPath) && fs.statSync(dcimPath).isDirectory();
+        const hasSonyClip = fs.existsSync(sonyClipPath) && fs.statSync(sonyClipPath).isDirectory();
+        if (hasDcim || hasSonyClip) {
+          // Sony 動画フォルダもある場合はドライブ全体（DCIM + PRIVATE）を取り込めるようルートを返す
+          const scanRoot = hasSonyClip ? rootPath : dcimPath;
+          const files = [
+            ...(hasDcim ? collectPhotoFiles(dcimPath) : []),
+            ...(hasSonyClip ? collectPhotoFiles(sonyClipPath) : []),
+          ];
           results.push({
             driveLetter: `${letter}:`,
             label: `SDカード / リムーバブル (${letter}:)`,
-            dcimPath,
+            dcimPath: scanRoot,
             fileCount: files.length,
           });
         }
@@ -218,13 +248,21 @@ export function detectSdCards(): SdCardInfo[] {
         if (entry.name.startsWith('.')) continue;
         const volPath = path.join(volumesDir, entry.name);
         const dcimPath = path.join(volPath, 'DCIM');
+        const sonyClipPath = path.join(volPath, 'PRIVATE', 'M4ROOT', 'CLIP');
         try {
-          if (fs.existsSync(dcimPath) && fs.statSync(dcimPath).isDirectory()) {
-            const files = collectPhotoFiles(dcimPath);
+          const hasDcim = fs.existsSync(dcimPath) && fs.statSync(dcimPath).isDirectory();
+          const hasSonyClip =
+            fs.existsSync(sonyClipPath) && fs.statSync(sonyClipPath).isDirectory();
+          if (hasDcim || hasSonyClip) {
+            const scanRoot = hasSonyClip ? volPath : dcimPath;
+            const files = [
+              ...(hasDcim ? collectPhotoFiles(dcimPath) : []),
+              ...(hasSonyClip ? collectPhotoFiles(sonyClipPath) : []),
+            ];
             results.push({
               driveLetter: entry.name,
               label: `SDカード / リムーバブル (${entry.name})`,
-              dcimPath,
+              dcimPath: scanRoot,
               fileCount: files.length,
             });
           }
@@ -268,12 +306,22 @@ export function startImportJob(options: {
   settings: AppSettings;
   db: PhotoDatabase;
   inPlace?: boolean;
+  onFinished?: () => void;
 }): ImportJobStatus {
   if (currentJob.state === 'running') {
     return getImportJobStatus();
   }
 
-  const { sourceDir, destDir, eventName, selectedDates, settings, db, inPlace = false } = options;
+  const {
+    sourceDir,
+    destDir,
+    eventName,
+    selectedDates,
+    settings,
+    db,
+    inPlace = false,
+    onFinished,
+  } = options;
   const targetPhotosRoot = destDir?.trim() || settings.photosDir;
   const files = collectPhotoFiles(sourceDir);
   let pairs = groupIntoPairs(files);
@@ -294,7 +342,7 @@ export function startImportJob(options: {
     skipped: 0,
     failed: 0,
     currentFile: '',
-    message: pairs.length === 0 ? '対象の写真ファイルが見つかりませんでした。' : undefined,
+    message: pairs.length === 0 ? '対象の写真・動画ファイルが見つかりませんでした。' : undefined,
   };
 
   void (async () => {
@@ -305,7 +353,7 @@ export function startImportJob(options: {
 
     try {
       for (const pair of pairs) {
-        const primarySrc = pair.rawPath || pair.jpegPath;
+        const primarySrc = pair.videoPath || pair.rawPath || pair.jpegPath;
         if (!primarySrc) {
           currentJob.processed += 1;
           continue;
@@ -316,7 +364,8 @@ export function startImportJob(options: {
         try {
           const primaryStat = fs.statSync(primarySrc);
           const meta = await extractMetadata(primarySrc);
-          const signature = `${pair.baseName.toUpperCase()}__${meta.takenAt}__${primaryStat.size}`;
+          const sigPrefix = pair.mediaType === 'video' ? 'VID__' : '';
+          const signature = `${sigPrefix}${pair.baseName.toUpperCase()}__${meta.takenAt}__${primaryStat.size}`;
 
           if (db.hasSignature(signature)) {
             currentJob.skipped += 1;
@@ -326,11 +375,13 @@ export function startImportJob(options: {
 
           let destRawPath: string | null = null;
           let destJpegPath: string | null = null;
+          let destVideoPath: string | null = null;
           let dateFolder = `${meta.year}-${meta.month}-${meta.day}`;
 
           if (inPlace) {
             destRawPath = pair.rawPath;
             destJpegPath = pair.jpegPath;
+            destVideoPath = pair.videoPath;
             const parentFolderName = path.basename(path.dirname(primarySrc));
             if (/^\d{4}-\d{2}-\d{2}/.test(parentFolderName)) {
               dateFolder = parentFolderName;
@@ -348,26 +399,46 @@ export function startImportJob(options: {
               destJpegPath = path.join(targetDir, path.basename(pair.jpegPath));
               copyIfNeeded(pair.jpegPath, destJpegPath);
             }
+            if (pair.videoPath) {
+              destVideoPath = path.join(targetDir, path.basename(pair.videoPath));
+              copyIfNeeded(pair.videoPath, destVideoPath);
+            }
           }
 
-          const rawSize = destRawPath && fs.existsSync(destRawPath) ? fs.statSync(destRawPath).size : 0;
+          const rawSize =
+            destRawPath && fs.existsSync(destRawPath) ? fs.statSync(destRawPath).size : 0;
           const jpegSize =
             destJpegPath && fs.existsSync(destJpegPath) ? fs.statSync(destJpegPath).size : 0;
+          const videoSize =
+            destVideoPath && fs.existsSync(destVideoPath) ? fs.statSync(destVideoPath).size : 0;
 
-          const caches = await generateCaches({
-            cacheKey: signature,
-            rawPath: destRawPath,
-            jpegPath: destJpegPath,
-            thumbnailsDir,
-            previewsDir,
-            tmpDir,
-          });
+          const caches =
+            pair.mediaType === 'video' && destVideoPath
+              ? await generateVideoCaches({
+                  cacheKey: signature,
+                  videoPath: destVideoPath,
+                  durationSec: meta.durationSec,
+                  thumbnailsDir,
+                  previewsDir,
+                  tmpDir,
+                })
+              : await generateCaches({
+                  cacheKey: signature,
+                  rawPath: destRawPath,
+                  jpegPath: destJpegPath,
+                  thumbnailsDir,
+                  previewsDir,
+                  tmpDir,
+                });
 
           db.upsertPhoto({
+            mediaType: pair.mediaType,
             baseName: pair.baseName,
             rawPath: destRawPath,
             rawExt: destRawPath ? path.extname(destRawPath).toUpperCase() : null,
             jpegPath: destJpegPath,
+            videoPath: destVideoPath,
+            videoExt: destVideoPath ? path.extname(destVideoPath).toUpperCase() : null,
             thumbFile: caches.thumbFile,
             previewFile: caches.previewFile,
             takenAt: meta.takenAt,
@@ -383,8 +454,12 @@ export function startImportJob(options: {
             iso: meta.iso,
             width: caches.width ?? meta.width,
             height: caches.height ?? meta.height,
+            durationSec: meta.durationSec,
+            latitude: meta.latitude,
+            longitude: meta.longitude,
             rawSize,
             jpegSize,
+            videoSize,
             fileSignature: signature,
           });
 
@@ -402,9 +477,11 @@ export function startImportJob(options: {
       currentJob.message = `取り込み完了（新規 ${currentJob.imported} 件 / スキップ ${currentJob.skipped} 件${
         currentJob.failed > 0 ? ` / 失敗 ${currentJob.failed} 件` : ''
       }）`;
+      onFinished?.();
     } catch (err) {
       currentJob.state = 'error';
       currentJob.message = err instanceof Error ? err.message : '取り込み中にエラーが発生しました';
+      onFinished?.();
     }
   })();
 

@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import type {
   DateTreeYear,
+  MediaFilter,
+  MediaType,
   PhotoItem,
   PhotoStatus,
   SortOption,
@@ -10,10 +12,13 @@ import type {
 } from '../shared/types.js';
 
 export interface PhotoInsertInput {
+  mediaType?: MediaType;
   baseName: string;
   rawPath: string | null;
   rawExt: string | null;
   jpegPath: string | null;
+  videoPath?: string | null;
+  videoExt?: string | null;
   thumbFile: string | null;
   previewFile: string | null;
   takenAt: string;
@@ -29,8 +34,13 @@ export interface PhotoInsertInput {
   iso: number | null;
   width: number | null;
   height: number | null;
+  durationSec?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  locationName?: string | null;
   rawSize: number;
   jpegSize: number;
+  videoSize?: number;
   fileSignature: string;
 }
 
@@ -38,6 +48,7 @@ export interface PhotoQueryParams {
   year?: string;
   month?: string;
   dateFolder?: string;
+  mediaType?: MediaFilter;
   statusFilter?: StatusFilter;
   tagId?: number;
   minRating?: number;
@@ -111,6 +122,34 @@ export class PhotoDatabase {
       );
     `);
 
+    // 既存DBへの動画カラム自動マイグレーション
+    const cols = this.db.prepare('PRAGMA table_info(photos)').all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    if (!colNames.has('media_type')) {
+      this.db.exec("ALTER TABLE photos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'photo';");
+    }
+    if (!colNames.has('video_path')) {
+      this.db.exec('ALTER TABLE photos ADD COLUMN video_path TEXT;');
+    }
+    if (!colNames.has('video_ext')) {
+      this.db.exec('ALTER TABLE photos ADD COLUMN video_ext TEXT;');
+    }
+    if (!colNames.has('video_size')) {
+      this.db.exec('ALTER TABLE photos ADD COLUMN video_size INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!colNames.has('duration_sec')) {
+      this.db.exec('ALTER TABLE photos ADD COLUMN duration_sec REAL;');
+    }
+    if (!colNames.has('latitude')) {
+      this.db.exec('ALTER TABLE photos ADD COLUMN latitude REAL;');
+    }
+    if (!colNames.has('longitude')) {
+      this.db.exec('ALTER TABLE photos ADD COLUMN longitude REAL;');
+    }
+    if (!colNames.has('location_name')) {
+      this.db.exec('ALTER TABLE photos ADD COLUMN location_name TEXT;');
+    }
+
     const countRow = this.db.prepare('SELECT COUNT(*) as c FROM tags').get() as { c: number };
     if (countRow.c === 0) {
       const insertTag = this.db.prepare('INSERT OR IGNORE INTO tags (name, color) VALUES (?, ?)');
@@ -133,25 +172,40 @@ export class PhotoDatabase {
 
   getExistingBaseSizeKeys(): Set<string> {
     const rows = this.db
-      .prepare('SELECT base_name, raw_size, jpeg_size FROM photos')
-      .all() as Array<{ base_name: string; raw_size: number; jpeg_size: number }>;
+      .prepare('SELECT base_name, raw_size, jpeg_size, video_size FROM photos')
+      .all() as Array<{
+      base_name: string;
+      raw_size: number;
+      jpeg_size: number;
+      video_size: number;
+    }>;
     const set = new Set<string>();
     for (const r of rows) {
       const base = r.base_name.toUpperCase();
       if (r.raw_size > 0) set.add(`${base}__${r.raw_size}`);
       if (r.jpeg_size > 0) set.add(`${base}__${r.jpeg_size}`);
+      if (r.video_size > 0) set.add(`${base}__${r.video_size}`);
     }
     return set;
   }
 
   findByRawOrJpegPath(filePath: string): PhotoItem | null {
     const row = this.db
-      .prepare('SELECT * FROM photos WHERE raw_path = ? OR jpeg_path = ?')
-      .get(filePath, filePath) as Record<string, unknown> | undefined;
+      .prepare('SELECT * FROM photos WHERE raw_path = ? OR jpeg_path = ? OR video_path = ?')
+      .get(filePath, filePath, filePath) as Record<string, unknown> | undefined;
     return row ? this.hydratePhoto(row) : null;
   }
 
   upsertPhoto(input: PhotoInsertInput): number {
+    const mediaType: MediaType = input.mediaType || (input.videoPath ? 'video' : 'photo');
+    const videoPath = input.videoPath ?? null;
+    const videoExt = input.videoExt ?? null;
+    const videoSize = input.videoSize ?? 0;
+    const durationSec = input.durationSec ?? null;
+    const latitude = typeof input.latitude === 'number' ? input.latitude : null;
+    const longitude = typeof input.longitude === 'number' ? input.longitude : null;
+    const locationName = input.locationName ?? null;
+
     const existing = this.db
       .prepare('SELECT id FROM photos WHERE file_signature = ?')
       .get(input.fileSignature) as { id: number } | undefined;
@@ -160,25 +214,42 @@ export class PhotoDatabase {
       this.db
         .prepare(
           `UPDATE photos SET
+            media_type = ?,
             raw_path = COALESCE(?, raw_path),
             raw_ext = COALESCE(?, raw_ext),
             jpeg_path = COALESCE(?, jpeg_path),
+            video_path = COALESCE(?, video_path),
+            video_ext = COALESCE(?, video_ext),
             thumb_file = COALESCE(?, thumb_file),
             preview_file = COALESCE(?, preview_file),
+            duration_sec = COALESCE(?, duration_sec),
+            latitude = COALESCE(?, latitude),
+            longitude = COALESCE(?, longitude),
+            location_name = COALESCE(?, location_name),
             raw_size = CASE WHEN ? > 0 THEN ? ELSE raw_size END,
-            jpeg_size = CASE WHEN ? > 0 THEN ? ELSE jpeg_size END
+            jpeg_size = CASE WHEN ? > 0 THEN ? ELSE jpeg_size END,
+            video_size = CASE WHEN ? > 0 THEN ? ELSE video_size END
           WHERE id = ?`,
         )
         .run(
+          mediaType,
           input.rawPath,
           input.rawExt,
           input.jpegPath,
+          videoPath,
+          videoExt,
           input.thumbFile,
           input.previewFile,
+          durationSec,
+          latitude,
+          longitude,
+          locationName,
           input.rawSize,
           input.rawSize,
           input.jpegSize,
           input.jpegSize,
+          videoSize,
+          videoSize,
           existing.id,
         );
       return existing.id;
@@ -187,17 +258,21 @@ export class PhotoDatabase {
     const result = this.db
       .prepare(
         `INSERT INTO photos (
-          base_name, raw_path, raw_ext, jpeg_path, thumb_file, preview_file,
-          taken_at, year, month, date_folder,
+          media_type, base_name, raw_path, raw_ext, jpeg_path, video_path, video_ext,
+          thumb_file, preview_file, taken_at, year, month, date_folder,
           camera_make, camera_model, lens_model, focal_length, aperture, shutter_speed, iso,
-          width, height, raw_size, jpeg_size, file_signature
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          width, height, duration_sec, latitude, longitude, location_name,
+          raw_size, jpeg_size, video_size, file_signature
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
+        mediaType,
         input.baseName,
         input.rawPath,
         input.rawExt,
         input.jpegPath,
+        videoPath,
+        videoExt,
         input.thumbFile,
         input.previewFile,
         input.takenAt,
@@ -213,8 +288,13 @@ export class PhotoDatabase {
         input.iso,
         input.width,
         input.height,
+        durationSec,
+        latitude,
+        longitude,
+        locationName,
         input.rawSize,
         input.jpegSize,
+        videoSize,
         input.fileSignature,
       );
 
@@ -243,6 +323,11 @@ export class PhotoDatabase {
     if (params.dateFolder) {
       where.push('p.date_folder = ?');
       args.push(params.dateFolder);
+    }
+
+    if (params.mediaType === 'photo' || params.mediaType === 'video') {
+      where.push('p.media_type = ?');
+      args.push(params.mediaType);
     }
 
     switch (params.statusFilter) {
@@ -325,6 +410,45 @@ export class PhotoDatabase {
     return this.getPhotoById(id);
   }
 
+  updatePhotoLocation(
+    id: number,
+    location: { latitude: number | null; longitude: number | null; locationName?: string | null },
+  ): PhotoItem | null {
+    this.db
+      .prepare('UPDATE photos SET latitude = ?, longitude = ?, location_name = ? WHERE id = ?')
+      .run(location.latitude, location.longitude, location.locationName ?? null, id);
+    return this.getPhotoById(id);
+  }
+
+  batchUpdatePhotoLocation(
+    ids: number[],
+    location: { latitude: number | null; longitude: number | null; locationName?: string | null },
+  ): number {
+    const stmt = this.db.prepare(
+      'UPDATE photos SET latitude = ?, longitude = ?, location_name = ? WHERE id = ?',
+    );
+    let updated = 0;
+    for (const id of ids) {
+      const r = stmt.run(location.latitude, location.longitude, location.locationName ?? null, id);
+      updated += Number(r.changes ?? 0);
+    }
+    return updated;
+  }
+
+  getPhotosMissingGps(): PhotoItem[] {
+    const rows = this.db
+      .prepare('SELECT * FROM photos WHERE latitude IS NULL OR longitude IS NULL')
+      .all() as Array<Record<string, unknown>>;
+    return this.hydratePhotosBatch(rows);
+  }
+
+  countPhotosWithGps(): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as c FROM photos WHERE latitude IS NOT NULL AND longitude IS NOT NULL')
+      .get() as { c: number };
+    return Number(row?.c ?? 0);
+  }
+
   deletePhotoRecord(id: number): void {
     this.db.prepare('DELETE FROM photos WHERE id = ?').run(id);
   }
@@ -342,13 +466,13 @@ export class PhotoDatabase {
   getSamplePhotoPathInFolder(year: string, month: string, dateFolder: string): string | null {
     const row = this.db
       .prepare(
-        'SELECT raw_path, jpeg_path FROM photos WHERE year = ? AND month = ? AND date_folder = ? LIMIT 1',
+        'SELECT raw_path, jpeg_path, video_path FROM photos WHERE year = ? AND month = ? AND date_folder = ? LIMIT 1',
       )
       .get(year, month, dateFolder) as
-      | { raw_path: string | null; jpeg_path: string | null }
+      | { raw_path: string | null; jpeg_path: string | null; video_path: string | null }
       | undefined;
     if (!row) return null;
-    return row.raw_path || row.jpeg_path || null;
+    return row.raw_path || row.jpeg_path || row.video_path || null;
   }
 
   renameDateFolder(
@@ -360,15 +484,18 @@ export class PhotoDatabase {
     newDirPath: string,
   ): number {
     const rows = this.db
-      .prepare('SELECT id, raw_path, jpeg_path FROM photos WHERE year = ? AND month = ? AND date_folder = ?')
+      .prepare(
+        'SELECT id, raw_path, jpeg_path, video_path FROM photos WHERE year = ? AND month = ? AND date_folder = ?',
+      )
       .all(year, month, oldDateFolder) as Array<{
       id: number;
       raw_path: string | null;
       jpeg_path: string | null;
+      video_path: string | null;
     }>;
 
     const updateStmt = this.db.prepare(
-      'UPDATE photos SET date_folder = ?, raw_path = ?, jpeg_path = ? WHERE id = ?',
+      'UPDATE photos SET date_folder = ?, raw_path = ?, jpeg_path = ?, video_path = ? WHERE id = ?',
     );
 
     const replacePrefix = (p: string | null): string | null => {
@@ -384,10 +511,55 @@ export class PhotoDatabase {
         newDateFolder,
         replacePrefix(r.raw_path),
         replacePrefix(r.jpeg_path),
+        replacePrefix(r.video_path),
         r.id,
       );
     }
     return rows.length;
+  }
+
+  getRegisteredFilePathSet(): Set<string> {
+    const rows = this.db
+      .prepare('SELECT raw_path, jpeg_path, video_path FROM photos')
+      .all() as Array<{
+      raw_path: string | null;
+      jpeg_path: string | null;
+      video_path: string | null;
+    }>;
+    const set = new Set<string>();
+    const normalize = (p: string) =>
+      process.platform === 'win32' ? p.toLowerCase() : p;
+    for (const r of rows) {
+      if (r.raw_path) set.add(normalize(r.raw_path));
+      if (r.jpeg_path) set.add(normalize(r.jpeg_path));
+      if (r.video_path) set.add(normalize(r.video_path));
+    }
+    return set;
+  }
+
+  getWatchedRootDirs(defaultPhotosDir: string): string[] {
+    const roots = new Set<string>([defaultPhotosDir]);
+    const rows = this.db
+      .prepare('SELECT DISTINCT raw_path, jpeg_path, video_path FROM photos')
+      .all() as Array<{
+      raw_path: string | null;
+      jpeg_path: string | null;
+      video_path: string | null;
+    }>;
+    for (const r of rows) {
+      const p = r.raw_path || r.jpeg_path || r.video_path;
+      if (!p) continue;
+      const dir = p.replace(/[\\/][^\\/]+$/, '');
+      const parent1 = dir.replace(/[\\/][^\\/]+$/, '');
+      const parent2 = parent1.replace(/[\\/][^\\/]+$/, '');
+      const parent3 = parent2.replace(/[\\/][^\\/]+$/, '');
+      if (parent3 && parent3.length > 3) {
+        roots.add(parent3);
+      } else if (dir) {
+        roots.add(dir);
+      }
+    }
+    return Array.from(roots);
   }
 
   getAllPhotosForCleanup(): PhotoItem[] {
@@ -506,32 +678,42 @@ export class PhotoDatabase {
   private hydratePhotosBatch(rows: Array<Record<string, unknown>>): PhotoItem[] {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => Number(r.id));
-    const placeholders = ids.map(() => '?').join(',');
-    const tagRows = this.db
-      .prepare(
-        `SELECT pt.photo_id, t.id, t.name, t.color
-         FROM photo_tags pt
-         JOIN tags t ON t.id = pt.tag_id
-         WHERE pt.photo_id IN (${placeholders})
-         ORDER BY t.id ASC`,
-      )
-      .all(...ids) as Array<{ photo_id: number; id: number; name: string; color: string }>;
-
     const tagMap = new Map<number, TagItem[]>();
-    for (const tr of tagRows) {
-      const list = tagMap.get(tr.photo_id) || [];
-      list.push({ id: tr.id, name: tr.name, color: tr.color });
-      tagMap.set(tr.photo_id, list);
+
+    // SQLite のバインド変数上限（999等）を超えないよう 400 件ずつ分割して取得
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const tagRows = this.db
+        .prepare(
+          `SELECT pt.photo_id, t.id, t.name, t.color
+           FROM photo_tags pt
+           JOIN tags t ON t.id = pt.tag_id
+           WHERE pt.photo_id IN (${placeholders})
+           ORDER BY t.id ASC`,
+        )
+        .all(...chunk) as Array<{ photo_id: number; id: number; name: string; color: string }>;
+
+      for (const tr of tagRows) {
+        const list = tagMap.get(tr.photo_id) || [];
+        list.push({ id: tr.id, name: tr.name, color: tr.color });
+        tagMap.set(tr.photo_id, list);
+      }
     }
 
     return rows.map((r) => {
       const id = Number(r.id);
+      const videoPath = r.video_path ? String(r.video_path) : null;
       return {
         id,
+        mediaType: (r.media_type ? String(r.media_type) : videoPath ? 'video' : 'photo') as MediaType,
         baseName: String(r.base_name),
         rawPath: r.raw_path ? String(r.raw_path) : null,
         rawExt: r.raw_ext ? String(r.raw_ext) : null,
         jpegPath: r.jpeg_path ? String(r.jpeg_path) : null,
+        videoPath,
+        videoExt: r.video_ext ? String(r.video_ext) : null,
         thumbFile: r.thumb_file ? String(r.thumb_file) : null,
         previewFile: r.preview_file ? String(r.preview_file) : null,
         takenAt: String(r.taken_at),
@@ -549,8 +731,13 @@ export class PhotoDatabase {
         iso: r.iso != null ? Number(r.iso) : null,
         width: r.width != null ? Number(r.width) : null,
         height: r.height != null ? Number(r.height) : null,
+        durationSec: r.duration_sec != null ? Number(r.duration_sec) : null,
+        latitude: r.latitude != null ? Number(r.latitude) : null,
+        longitude: r.longitude != null ? Number(r.longitude) : null,
+        locationName: r.location_name ? String(r.location_name) : null,
         rawSize: Number(r.raw_size ?? 0),
         jpegSize: Number(r.jpeg_size ?? 0),
+        videoSize: Number(r.video_size ?? 0),
         tags: tagMap.get(id) || [],
         createdAt: String(r.created_at),
       };

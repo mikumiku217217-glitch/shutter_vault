@@ -1,34 +1,46 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   Download,
+  LayoutGrid,
+  Map as MapIcon,
   Menu,
   Pencil,
   Search,
   SlidersHorizontal,
   Sparkles,
   Star,
+  Tag,
   X,
 } from 'lucide-react';
-import type {
-  DateTreeYear,
-  PhotoItem,
-  PhotoStatus,
-  SortOption,
-  StatusCounts,
-  StatusFilter,
-  TagItem,
-  UpdateCheckResult,
+import {
+  DEFAULT_KEY_BINDINGS,
+  type DateTreeYear,
+  type KeyBindings,
+  type MediaFilter,
+  type PhotoItem,
+  type PhotoStatus,
+  type SortOption,
+  type StatusCounts,
+  type StatusFilter,
+  type TagItem,
+  type UpdateCheckResult,
 } from '../shared/types';
 import { api } from './api';
 import { APPLE_SPRING_SHEET } from './appleMotion';
 import { Sidebar, type DateSelection } from './components/Sidebar';
 import { PhotoGrid } from './components/PhotoGrid';
+import { MapView } from './components/MapView';
 import { Lightbox } from './components/Lightbox';
 import { ImportModal } from './components/ImportModal';
 import { CleanupModal } from './components/CleanupModal';
 import { SettingsModal } from './components/SettingsModal';
+import {
+  CURRENT_APP_VERSION,
+  OnboardingOverlay,
+  type GuideMode,
+} from './components/OnboardingOverlay';
 
 const EMPTY_COUNTS: StatusCounts = {
   all: 0,
@@ -46,6 +58,8 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   const [dateSelection, setDateSelection] = useState<DateSelection>({});
+  const [viewMode, setViewMode] = useState<'grid' | 'map'>('grid');
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedTagId, setSelectedTagId] = useState<number | null>(null);
   const [minRating, setMinRating] = useState<number>(0);
@@ -62,8 +76,12 @@ export const App: React.FC = () => {
   const [renameError, setRenameError] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [keyBindings, setKeyBindings] = useState<KeyBindings>(DEFAULT_KEY_BINDINGS);
+  const [guideMode, setGuideMode] = useState<GuideMode | null>(null);
 
-  const anyModalOpen = showImport || showCleanup || showSettings;
+  const anyModalOpen = showImport || showCleanup || showSettings || guideMode === 'whats-new';
+  const lightboxOpenRef = useRef(false);
+  lightboxOpenRef.current = lightboxIndex !== null;
 
   const fetchMeta = useCallback(async () => {
     const [treeRes, tagsRes] = await Promise.all([api.getTree(), api.listTags()]);
@@ -72,31 +90,49 @@ export const App: React.FC = () => {
     setTags(tagsRes);
   }, []);
 
-  const fetchPhotos = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await api.listPhotos({
-        year: dateSelection.year,
-        month: dateSelection.month,
-        dateFolder: dateSelection.dateFolder,
-        statusFilter,
-        tagId: selectedTagId ?? undefined,
-        minRating: minRating > 0 ? minRating : undefined,
-        sort,
-        search: search.trim() || undefined,
-      });
-      setPhotos(list);
-    } finally {
-      setLoading(false);
-    }
-  }, [dateSelection, statusFilter, selectedTagId, minRating, sort, search]);
+  const fetchPhotos = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const list = await api.listPhotos({
+          year: dateSelection.year,
+          month: dateSelection.month,
+          dateFolder: dateSelection.dateFolder,
+          mediaType: mediaFilter,
+          statusFilter,
+          tagId: selectedTagId ?? undefined,
+          minRating: minRating > 0 ? minRating : undefined,
+          sort,
+          search: search.trim() || undefined,
+        });
+        setPhotos(list);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [dateSelection, mediaFilter, statusFilter, selectedTagId, minRating, sort, search],
+  );
 
-  const refreshAll = useCallback(async () => {
-    await Promise.all([fetchMeta(), fetchPhotos()]);
-  }, [fetchMeta, fetchPhotos]);
+  const refreshAll = useCallback(
+    async (silent = false) => {
+      await Promise.all([fetchMeta(), fetchPhotos(silent)]);
+    },
+    [fetchMeta, fetchPhotos],
+  );
+
+  const refreshAllRef = useRef(refreshAll);
+  refreshAllRef.current = refreshAll;
 
   useEffect(() => {
     void fetchMeta();
+    void api
+      .getSettings()
+      .then((cfg) => {
+        if (cfg.keyBindings) setKeyBindings(cfg.keyBindings);
+      })
+      .catch(() => {
+        // ignore
+      });
     void api
       .checkUpdate()
       .then((info) => {
@@ -105,11 +141,101 @@ export const App: React.FC = () => {
       .catch(() => {
         // オフライン時は静かに無視
       });
+
+    // 初回起動時 or アップデート後の初回起動時にオーバーレイガイドを自動表示
+    try {
+      const seenVersion = localStorage.getItem('shutterVault_seenVersion');
+      if (!seenVersion) {
+        setGuideMode('welcome');
+      } else if (seenVersion !== CURRENT_APP_VERSION) {
+        setGuideMode('whats-new');
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, [fetchMeta]);
+
+  const handleCloseGuide = () => {
+    setGuideMode(null);
+    try {
+      localStorage.setItem('shutterVault_seenVersion', CURRENT_APP_VERSION);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     void fetchPhotos();
   }, [fetchPhotos]);
+
+  // リアルタイム自動更新：サーバーからのSSE通知＆ウィンドウ復帰時の自動ローカル同期
+  useEffect(() => {
+    const es = new EventSource('/api/events');
+    es.addEventListener('library-changed', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { reason?: string };
+        // ライトボックス内で自分がステータス/タグを変えた直後は、見ている写真が急に消えないようメタだけ更新
+        if (
+          lightboxOpenRef.current &&
+          (data.reason === 'photo-updated' || data.reason === 'photo-tag-toggled')
+        ) {
+          void fetchMeta();
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      void refreshAllRef.current(true);
+    });
+
+    let lastSyncAt = 0;
+    const triggerFocusSync = () => {
+      const now = Date.now();
+      if (now - lastSyncAt < 1500) return;
+      lastSyncAt = now;
+      void api
+        .syncLibrary()
+        .then((res) => {
+          if (res.changed) {
+            void refreshAllRef.current(true);
+          }
+        })
+        .catch(() => {
+          // ignore
+        });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerFocusSync();
+      }
+    };
+
+    window.addEventListener('focus', triggerFocusSync);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      es.close();
+      window.removeEventListener('focus', triggerFocusSync);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [fetchMeta]);
+
+  // 写真リストが自動更新で減ったときにライトボックスのインデックスが範囲外にならないよう安全ガード
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    if (photos.length === 0) {
+      setLightboxIndex(null);
+    } else if (lightboxIndex >= photos.length) {
+      setLightboxIndex(photos.length - 1);
+    }
+  }, [photos.length, lightboxIndex]);
+
+  const handleCloseLightbox = () => {
+    setLightboxIndex(null);
+    // ライトボックス内での選別・タグ変更を現在の絞り込み一覧へ即反映
+    void refreshAll(true);
+  };
 
   const handleUpdatePhoto = async (
     id: number,
@@ -181,6 +307,8 @@ export const App: React.FC = () => {
     setEditingHeaderFolder(false);
   };
 
+  const selectedTag = selectedTagId !== null ? tags.find((t) => t.id === selectedTagId) || null : null;
+
   const titleLabel = dateSelection.dateFolder
     ? dateSelection.dateFolder
     : dateSelection.month
@@ -190,15 +318,16 @@ export const App: React.FC = () => {
         : 'すべての写真';
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#050507] text-white/92 overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#07070a] text-white/92 overflow-hidden">
       {/* Electron デスクトップ用のカスタムタイトルバー（Macは左上信号ボタンを避けて中央配置） */}
       {window.shutterVaultDesktop?.isDesktop && (
         <div
-          className={`h-9 shrink-0 titlebar-drag flex items-center px-4 border-b border-white/[0.05] bg-[#08080b] z-50 ${
+          className={`h-9 shrink-0 titlebar-drag flex items-center gap-2 px-4 border-b border-white/[0.06] bg-[#09090d] z-50 ${
             window.shutterVaultDesktop.platform === 'darwin' ? 'justify-center' : ''
           }`}
         >
-          <span className="text-[11px] font-medium text-white/40 tracking-wide">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#60A5FA]/80 shadow-[0_0_6px_rgba(96,165,250,0.8)]" />
+          <span className="text-[11px] font-medium text-white/45 tracking-[0.08em] uppercase">
             ShutterVault
           </span>
         </div>
@@ -223,6 +352,7 @@ export const App: React.FC = () => {
             dateSelection={dateSelection}
             statusFilter={statusFilter}
             selectedTagId={selectedTagId}
+            keyBindings={keyBindings}
             onSelectDate={setDateSelection}
             onSelectStatus={setStatusFilter}
             onSelectTag={setSelectedTagId}
@@ -261,6 +391,7 @@ export const App: React.FC = () => {
                   dateSelection={dateSelection}
                   statusFilter={statusFilter}
                   selectedTagId={selectedTagId}
+                  keyBindings={keyBindings}
                   onSelectDate={setDateSelection}
                   onSelectStatus={setStatusFilter}
                   onSelectTag={setSelectedTagId}
@@ -278,7 +409,7 @@ export const App: React.FC = () => {
         </AnimatePresence>
 
         {/* メインコンテンツ（写真がすりガラスヘッダーの裏を透けて流れる構造） */}
-        <main className="flex-1 relative flex flex-col min-w-0 min-h-0 bg-[#050507]">
+        <main className="flex-1 relative flex flex-col min-w-0 min-h-0 sv-studio-canvas">
           {/* フローティング上部クローム */}
           <header className="absolute top-0 inset-x-0 z-20 apple-chrome-glass px-3 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -346,28 +477,101 @@ export const App: React.FC = () => {
                     )}
                   </div>
                 )}
-                <p className="text-[11px] text-white/50 font-medium">
-                  {photos.length} 枚
-                  {renameError && <span className="text-[#FF453A] ml-2">{renameError}</span>}
-                </p>
+                <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
+                  <p className="sv-mono text-[11px] text-white/45 font-medium">
+                    {photos.length} items
+                    {renameError && <span className="text-[#FF453A] ml-2">{renameError}</span>}
+                  </p>
+                  {selectedTag && (
+                    <button
+                      onClick={() => setSelectedTagId(null)}
+                      className="apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.11] hover:bg-white/[0.18] text-[10.5px] font-medium text-white cursor-pointer"
+                      title="タグの絞り込みを解除"
+                    >
+                      <Tag className="w-2.5 h-2.5" style={{ color: selectedTag.color }} />
+                      <span>{selectedTag.name}</span>
+                      <X className="w-2.5 h-2.5 text-white/60" />
+                    </button>
+                  )}
+                  {minRating > 0 && (
+                    <button
+                      onClick={() => setMinRating(0)}
+                      className="apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFD60A]/15 hover:bg-[#FFD60A]/25 text-[10.5px] font-medium text-[#FFD60A] cursor-pointer"
+                      title="★の絞り込みを解除"
+                    >
+                      <span>★{minRating}以上</span>
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
-            {/* 検索・★フィルタ・ソート（統一されたピル型コントロール） */}
+            {/* 検索・表示切替・メディア切替・★フィルタ・ソート（統一された精密インセットトレイ） */}
             <div className="flex items-center gap-2 flex-wrap">
+              {/* グリッド / マップ 切替 */}
+              <div className="flex items-center p-[3px] rounded-full sv-tray">
+                <button
+                  onClick={() => setViewMode('grid')}
+                  className={`apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer ${
+                    viewMode === 'grid'
+                      ? 'bg-gradient-to-b from-[#2e8cff] to-[#0a74f0] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_2px_8px_rgba(10,132,255,0.45)]'
+                      : 'text-white/55 hover:text-white/90'
+                  }`}
+                >
+                  <LayoutGrid className="w-3 h-3" />
+                  一覧
+                </button>
+                <button
+                  data-tour="map-btn"
+                  onClick={() => setViewMode('map')}
+                  className={`apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer ${
+                    viewMode === 'map'
+                      ? 'bg-gradient-to-b from-[#2e8cff] to-[#0a74f0] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_2px_8px_rgba(10,132,255,0.45)]'
+                      : 'text-white/55 hover:text-white/90'
+                  }`}
+                >
+                  <MapIcon className="w-3 h-3" />
+                  マップ
+                </button>
+              </div>
+
+              {/* すべて / 写真 / 動画 セグメント切替 */}
+              <div className="flex items-center p-[3px] rounded-full sv-tray">
+                {(
+                  [
+                    { key: 'all', label: 'すべて' },
+                    { key: 'photo', label: '写真' },
+                    { key: 'video', label: '動画' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    onClick={() => setMediaFilter(item.key)}
+                    className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer ${
+                      mediaFilter === item.key
+                        ? 'bg-white/[0.15] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                        : 'text-white/50 hover:text-white/85'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-white/45 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="検索"
-                  className="w-32 sm:w-44 pl-8 pr-3 py-1.5 rounded-full bg-white/[0.08] border border-white/[0.08] text-xs text-white placeholder-white/40 focus:outline-none focus:bg-white/[0.12] focus:border-[#0A84FF]/60 transition"
+                  className="sv-tray w-32 sm:w-44 pl-8 pr-3 py-1.5 rounded-full text-xs text-white placeholder-white/35 focus:outline-none focus:bg-white/[0.08] focus:border-[#60A5FA]/55 transition"
                 />
               </div>
 
               {/* ★絞り込み */}
-              <div className="hidden sm:flex items-center gap-0.5 px-2.5 py-1.5 rounded-full bg-white/[0.08] border border-white/[0.08]">
+              <div className="hidden sm:flex items-center gap-0.5 px-2.5 py-1.5 rounded-full sv-tray">
                 {[1, 2, 3, 4, 5].map((s) => (
                   <button
                     key={s}
@@ -378,8 +582,8 @@ export const App: React.FC = () => {
                     <Star
                       className={`w-3.5 h-3.5 transition ${
                         s <= minRating
-                          ? 'fill-[#FFD60A] text-[#FFD60A]'
-                          : 'text-white/30 hover:text-white/65'
+                          ? 'fill-[#FFD60A] text-[#FFD60A] drop-shadow-[0_0_6px_rgba(255,214,10,0.45)]'
+                          : 'text-white/25 hover:text-white/65'
                       }`}
                     />
                   </button>
@@ -387,23 +591,23 @@ export const App: React.FC = () => {
               </div>
 
               {/* ソート */}
-              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.08] border border-white/[0.08]">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-white/55" />
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full sv-tray">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-white/50" />
                 <select
                   value={sort}
                   onChange={(e) => setSort(e.target.value as SortOption)}
                   className="bg-transparent text-xs text-white/90 focus:outline-none cursor-pointer"
                 >
-                  <option value="taken_desc" className="bg-[#18181c]">
+                  <option value="taken_desc" className="bg-[#121318]">
                     撮影日 新しい順
                   </option>
-                  <option value="taken_asc" className="bg-[#18181c]">
+                  <option value="taken_asc" className="bg-[#121318]">
                     撮影日 古い順
                   </option>
-                  <option value="rating_desc" className="bg-[#18181c]">
+                  <option value="rating_desc" className="bg-[#121318]">
                     ★評価 高い順
                   </option>
-                  <option value="name_asc" className="bg-[#18181c]">
+                  <option value="name_asc" className="bg-[#121318]">
                     ファイル名順
                   </option>
                 </select>
@@ -411,18 +615,31 @@ export const App: React.FC = () => {
             </div>
           </header>
 
-          {/* フローティングヘッダー直下の柔らかいスクロールエッジフェード */}
-          <div className="absolute top-[60px] inset-x-0 h-5 apple-scroll-edge-top z-10" />
+          {/* フローティングヘッダー直下の柔らかいスクロールエッジフェード（一覧表示時） */}
+          {viewMode === 'grid' && (
+            <div className="absolute top-[60px] inset-x-0 h-5 apple-scroll-edge-top z-10" />
+          )}
 
-          {/* 写真グリッド（全高スクロールし、ヘッダー裏を写真が透けて通る） */}
-          <div className="flex-1 overflow-y-auto flex flex-col">
-            <PhotoGrid
+          {/* メイン表示エリア（一覧グリッド または Googleマップ風撮影地マップ） */}
+          {viewMode === 'map' ? (
+            <MapView
               photos={photos}
-              loading={loading}
-              onSelectPhoto={(idx) => setLightboxIndex(idx)}
-              onOpenImport={() => setShowImport(true)}
+              onOpenLightboxById={(photoId) => {
+                const idx = photos.findIndex((p) => p.id === photoId);
+                if (idx >= 0) setLightboxIndex(idx);
+              }}
+              onRefresh={() => refreshAll(true)}
             />
-          </div>
+          ) : (
+            <div className="flex-1 overflow-y-auto flex flex-col">
+              <PhotoGrid
+                photos={photos}
+                loading={loading}
+                onSelectPhoto={(idx) => setLightboxIndex(idx)}
+                onOpenImport={() => setShowImport(true)}
+              />
+            </div>
+          )}
         </main>
       </motion.div>
 
@@ -433,7 +650,8 @@ export const App: React.FC = () => {
             photos={photos}
             currentIndex={lightboxIndex}
             allTags={tags}
-            onClose={() => setLightboxIndex(null)}
+            keyBindings={keyBindings}
+            onClose={handleCloseLightbox}
             onChangeIndex={setLightboxIndex}
             onUpdatePhoto={handleUpdatePhoto}
             onToggleTag={handleToggleTag}
@@ -446,7 +664,7 @@ export const App: React.FC = () => {
         {showImport && (
           <ImportModal
             onClose={() => setShowImport(false)}
-            onImportDone={() => void refreshAll()}
+            onImportDone={() => void refreshAll(true)}
           />
         )}
       </AnimatePresence>
@@ -454,12 +672,33 @@ export const App: React.FC = () => {
         {showCleanup && (
           <CleanupModal
             onClose={() => setShowCleanup(false)}
-            onCleanupDone={() => void refreshAll()}
+            onCleanupDone={() => void refreshAll(true)}
           />
         )}
       </AnimatePresence>
       <AnimatePresence>
-        {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+        {showSettings && (
+          <SettingsModal
+            onClose={() => setShowSettings(false)}
+            onSettingsSaved={(updated) => {
+              if (updated.keyBindings) setKeyBindings(updated.keyBindings);
+              void refreshAll();
+            }}
+            onOpenGuide={() => setGuideMode('welcome')}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* 初回起動・アプデ新機能オーバーレイガイド */}
+      <AnimatePresence>
+        {guideMode && (
+          <OnboardingOverlay
+            mode={guideMode}
+            keyBindings={keyBindings}
+            onClose={handleCloseGuide}
+            onSwitchMode={setGuideMode}
+          />
+        )}
       </AnimatePresence>
 
       {/* 新バージョン通知ピル（Apple Glass スタイル） */}

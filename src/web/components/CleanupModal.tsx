@@ -149,7 +149,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ onClose, onCleanupDo
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-rose-200">
-                      バツ(X)の写真をゴミ箱へ移動する（RAW + JPEG 両方）
+                      バツ(X)の写真・動画をゴミ箱へ移動する（RAW + JPEG / 動画）
                     </div>
                     <div className="text-[11px] text-zinc-400 mt-0.5">
                       対象：{preview.rejectCount} 枚（{preview.rejectFilesCount} ファイル /{' '}

@@ -9,6 +9,7 @@ import type {
 } from '../shared/types.js';
 import type { PhotoDatabase } from './db.js';
 import { getPreviewsDir, getThumbnailsDir } from './config.js';
+import { syncLibraryFiles } from './sync.js';
 
 function getExistingSize(filePath: string | null): number {
   if (!filePath) return 0;
@@ -37,9 +38,11 @@ export function getCleanupPreview(db: PhotoDatabase): CleanupPreview {
       rejectCount += 1;
       const rSize = getExistingSize(p.rawPath);
       const jSize = getExistingSize(p.jpegPath);
+      const vSize = getExistingSize(p.videoPath);
       if (rSize > 0) rejectFilesCount += 1;
       if (jSize > 0) rejectFilesCount += 1;
-      rejectBytes += rSize + jSize;
+      if (vSize > 0) rejectFilesCount += 1;
+      rejectBytes += rSize + jSize + vSize;
     } else {
       const hasRaw = Boolean(p.rawPath && fs.existsSync(p.rawPath));
       const hasJpeg = Boolean(p.jpegPath && fs.existsSync(p.jpegPath));
@@ -97,6 +100,10 @@ export async function executeCleanup(
       if (p.jpegPath && fs.existsSync(p.jpegPath)) {
         freedBytes += getExistingSize(p.jpegPath);
         rejectFilesToTrash.push(p.jpegPath);
+      }
+      if (p.videoPath && fs.existsSync(p.videoPath)) {
+        freedBytes += getExistingSize(p.videoPath);
+        rejectFilesToTrash.push(p.videoPath);
       }
       if (p.thumbFile) {
         cacheFilesToUnlink.push(path.join(thumbnailsDir, p.thumbFile));
@@ -161,6 +168,9 @@ export async function executeCleanup(
   for (const id of rawOnlyPhotoIds) {
     db.clearRawPath(id);
   }
+
+  // お掃除後に孤立キャッシュが残らないよう一掃
+  syncLibraryFiles(db, settings);
 
   return {
     trashedRejectPhotos: rejectPhotoIds.length,

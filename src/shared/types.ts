@@ -1,5 +1,9 @@
 export type PhotoStatus = 'unreviewed' | 'pick' | 'reject';
 
+export type MediaType = 'photo' | 'video';
+
+export type MediaFilter = 'all' | 'photo' | 'video';
+
 export type StatusFilter = 'all' | 'hide_rejected' | 'pick' | 'reject' | 'unreviewed';
 
 export type SortOption = 'taken_desc' | 'taken_asc' | 'rating_desc' | 'name_asc';
@@ -13,10 +17,13 @@ export interface TagItem {
 
 export interface PhotoItem {
   id: number;
+  mediaType: MediaType;
   baseName: string;
   rawPath: string | null;
   rawExt: string | null;
   jpegPath: string | null;
+  videoPath: string | null;
+  videoExt: string | null;
   thumbFile: string | null;
   previewFile: string | null;
   takenAt: string;
@@ -34,8 +41,13 @@ export interface PhotoItem {
   iso: number | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
+  latitude: number | null;
+  longitude: number | null;
+  locationName: string | null;
   rawSize: number;
   jpegSize: number;
+  videoSize: number;
   tags: TagItem[];
   createdAt: string;
 }
@@ -79,6 +91,7 @@ export interface ImportDateGroup {
   existingPairs: number;
   rawCount: number;
   jpegCount: number;
+  videoCount: number;
 }
 
 export interface ImportPreviewResult {
@@ -137,10 +150,29 @@ export interface NetworkInfo {
   tailscaleUrls: NetworkEndpoint[];
 }
 
+export interface KeyBindings {
+  pick: string;
+  reject: string;
+  clear: string;
+  prev: string;
+  next: string;
+  toggleInfo: string;
+}
+
+export const DEFAULT_KEY_BINDINGS: KeyBindings = {
+  pick: 'p',
+  reject: 'x',
+  clear: '0',
+  prev: 'ArrowLeft',
+  next: 'ArrowRight',
+  toggleInfo: 'i',
+};
+
 export interface AppSettings {
   photosDir: string;
   dataDir: string;
   port: number;
+  keyBindings: KeyBindings;
 }
 
 export interface UpdateCheckResult {
@@ -152,4 +184,16 @@ export interface UpdateCheckResult {
   assetName: string | null;
   platformLabel: string;
   checkedAt: string;
+}
+
+export interface MapSearchResult {
+  displayName: string;
+  lat: number;
+  lon: number;
+}
+
+export interface GpsScanResult {
+  scanned: number;
+  updated: number;
+  totalWithGps: number;
 }

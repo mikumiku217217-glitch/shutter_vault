@@ -404,7 +404,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({ onClose, onImportDone 
                     type="text"
                     value={sourceDir}
                     disabled={isRunning}
-                    onChange={(e) => setSourceDir(e.target.value)}
+                    onChange={(e) => {
+                      setSourceDir(e.target.value);
+                      setPreview(null);
+                      setSelectedDates(new Set());
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -484,7 +488,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ onClose, onImportDone 
                 ) : preview ? (
                   preview.dates.length === 0 ? (
                     <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.06] text-xs text-white/55">
-                      このフォルダに対象の写真（RAW / JPEG）が見つかりませんでした。
+                      このフォルダに対象の写真・動画（RAW / JPEG / MP4 / MOV 等）が見つかりませんでした。
                     </div>
                   ) : (
                     <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
@@ -516,8 +520,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({ onClose, onImportDone 
                               <div>
                                 <div className="text-xs font-semibold font-mono">{group.date}</div>
                                 <div className="text-[11px] text-white/50">
-                                  計 {group.totalPairs} 枚
+                                  計 {group.totalPairs} 件
                                   {group.rawCount > 0 && ` (RAW ${group.rawCount})`}
+                                  {group.videoCount > 0 && ` (動画 ${group.videoCount})`}
                                 </div>
                               </div>
                             </div>

@@ -9,9 +9,7 @@ import {
   Layers,
   Loader2,
   MapPin,
-  Navigation,
   Play,
-  Route,
   ScanSearch,
   Search,
   X,
@@ -20,7 +18,7 @@ import type { MapSearchResult, PhotoItem } from '../../shared/types';
 import { api, getThumbUrl } from '../api';
 import { APPLE_SPRING_SHEET } from '../appleMotion';
 
-type MapStyleKey = 'standard' | 'dark' | 'satellite';
+type MapStyleKey = 'standard' | 'satellite';
 
 interface MapStyleDef {
   key: MapStyleKey;
@@ -36,13 +34,6 @@ const MAP_STYLES: Record<MapStyleKey, MapStyleDef> = {
     label: '標準',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap contributors',
-    maxZoom: 19,
-  },
-  dark: {
-    key: 'dark',
-    label: 'ダーク',
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
     maxZoom: 19,
   },
   satellite: {
@@ -68,18 +59,6 @@ interface MapViewProps {
   onRefresh: () => Promise<void>;
 }
 
-/** 2点間の距離（km）を Haversine 公式で算出 */
-function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (ch) => {
     const map: Record<string, string> = {
@@ -98,11 +77,9 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
-  const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const hasFittedInitialRef = useRef(false);
 
   const [mapStyle, setMapStyle] = useState<MapStyleKey>('standard');
-  const [showRoute, setShowRoute] = useState(true);
   const [showTimeline, setShowTimeline] = useState(true);
   const [zoomVersion, setZoomVersion] = useState(0);
 
@@ -125,25 +102,14 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
       .sort((a, b) => a.takenAt.localeCompare(b.takenAt));
   }, [photos]);
 
-  // 旅のサマリー統計（総移動距離 km & スポット数）
-  const tripStats = useMemo(() => {
-    let totalKm = 0;
+  // スポット数サマリー
+  const spotsCount = useMemo(() => {
     const spotKeys = new Set<string>();
-    for (let i = 0; i < geoPhotos.length; i++) {
-      const p = geoPhotos[i];
+    for (const p of geoPhotos) {
       if (p.latitude == null || p.longitude == null) continue;
       spotKeys.add(`${p.latitude.toFixed(3)},${p.longitude.toFixed(3)}`);
-      if (i > 0) {
-        const prev = geoPhotos[i - 1];
-        if (prev.latitude != null && prev.longitude != null) {
-          totalKm += distanceKm(prev.latitude, prev.longitude, p.latitude, p.longitude);
-        }
-      }
     }
-    return {
-      spotsCount: spotKeys.size,
-      totalKm,
-    };
+    return spotKeys.size;
   }, [geoPhotos]);
 
   // Leaflet マップ初期化
@@ -165,7 +131,6 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
       maxZoom: styleDef.maxZoom,
     }).addTo(map);
 
-    routeLayerRef.current = L.layerGroup().addTo(map);
     markerLayerRef.current = L.layerGroup().addTo(map);
 
     map.on('zoomend moveend', () => {
@@ -179,7 +144,6 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
       mapRef.current = null;
       tileLayerRef.current = null;
       markerLayerRef.current = null;
-      routeLayerRef.current = null;
     };
   }, []);
 
@@ -215,33 +179,11 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
   useEffect(() => {
     const map = mapRef.current;
     const markerLayer = markerLayerRef.current;
-    const routeLayer = routeLayerRef.current;
-    if (!map || !markerLayer || !routeLayer) return;
+    if (!map || !markerLayer) return;
 
     markerLayer.clearLayers();
-    routeLayer.clearLayers();
 
-    // 1. 旅の足跡ルート線（撮影時間順）
-    if (showRoute && geoPhotos.length >= 2) {
-      const latlngs = geoPhotos.map((p) => [p.latitude!, p.longitude!] as [number, number]);
-      L.polyline(latlngs, {
-        color: '#0A84FF',
-        weight: 6,
-        opacity: 0.28,
-        lineCap: 'round',
-        lineJoin: 'round',
-      }).addTo(routeLayer);
-      L.polyline(latlngs, {
-        color: '#38bdf8',
-        weight: 2.8,
-        opacity: 0.92,
-        dashArray: '8 7',
-        lineCap: 'round',
-        lineJoin: 'round',
-      }).addTo(routeLayer);
-    }
-
-    // 2. ピクセル距離ベースのクラスタリング
+    // ピクセル距離ベースのクラスタリング
     const CLUSTER_RADIUS_PX = 58;
     const clusters: Array<PhotoCluster & { point: L.Point }> = [];
 
@@ -315,7 +257,7 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
 
       marker.addTo(markerLayer);
     }
-  }, [geoPhotos, showRoute, focusedPhotoId, zoomVersion]);
+  }, [geoPhotos, focusedPhotoId, zoomVersion]);
 
   useEffect(() => {
     if (!selectedCluster) return;
@@ -476,20 +418,8 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
           </div>
         )}
 
-        {/* 機能ツールピル（ルート表示・GPS一括読込） */}
+        {/* 機能ツールピル（GPS一括読込） */}
         <div className="flex items-center gap-1.5 flex-wrap pointer-events-auto">
-          <button
-            onClick={() => setShowRoute((v) => !v)}
-            className={`apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer ${
-              showRoute
-                ? 'bg-[#0A84FF] text-white shadow-lg shadow-[#0A84FF]/35'
-                : 'apple-pill-glass text-white/80 hover:text-white'
-            }`}
-          >
-            <Route className="w-3.5 h-3.5" />
-            ルート線
-          </button>
-
           <button
             onClick={() => void handleScanGps()}
             disabled={scanningGps}
@@ -512,38 +442,28 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onOpenLightboxById, on
         )}
       </div>
 
-      {/* 右上：旅のミニ記録サマリーカード */}
+      {/* 右上：撮影スポットサマリーカード */}
       <div className="hidden md:flex absolute top-[76px] right-3 z-20 items-center gap-3 px-3.5 py-2 rounded-2xl apple-pill-glass text-xs">
         <div className="flex items-center gap-1.5">
           <MapPin className="w-3.5 h-3.5 text-[#FF453A]" />
           <span className="text-white/55">スポット</span>
-          <span className="font-bold text-white tabular-nums">{tripStats.spotsCount}</span>
+          <span className="sv-mono font-bold text-white">{spotsCount}</span>
         </div>
         <div className="w-px h-3.5 bg-white/15" />
-        <div className="flex items-center gap-1.5">
-          <Navigation className="w-3.5 h-3.5 text-[#64D2FF]" />
-          <span className="text-white/55">総移動</span>
-          <span className="font-bold text-white tabular-nums">
-            {tripStats.totalKm >= 1
-              ? `約 ${tripStats.totalKm.toFixed(1)} km`
-              : `${Math.round(tripStats.totalKm * 1000)} m`}
-          </span>
-        </div>
-        <div className="w-px h-3.5 bg-white/15" />
-        <div className="text-white/60 tabular-nums">
+        <div className="text-white/60 sv-mono">
           GPSあり <span className="text-white font-semibold">{geoPhotos.length}</span> /{' '}
           {photos.length}
         </div>
       </div>
 
-      {/* 左下：Googleマップ風のレイヤー切替（標準 / ダーク / 航空写真） */}
+      {/* 左下：Googleマップ風のレイヤー切替（標準 / 航空写真） */}
       <div
         className={`absolute left-3 z-20 flex items-center gap-1 p-1 rounded-2xl apple-pill-glass transition-all ${
           showTimeline && geoPhotos.length > 0 ? 'bottom-[110px]' : 'bottom-4'
         }`}
       >
         <Layers className="w-3.5 h-3.5 text-white/55 ml-1.5 mr-0.5" />
-        {(['standard', 'dark', 'satellite'] as MapStyleKey[]).map((key) => (
+        {(['standard', 'satellite'] as MapStyleKey[]).map((key) => (
           <button
             key={key}
             onClick={() => setMapStyle(key)}

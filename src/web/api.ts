@@ -20,12 +20,24 @@ import type {
   UpdateCheckResult,
 } from '../shared/types';
 
+export interface DesktopUpdateProgress {
+  phase: 'downloading' | 'installing' | 'ready' | 'error';
+  percent: number;
+  message: string;
+}
+
 declare global {
   interface Window {
     shutterVaultDesktop?: {
       isDesktop: boolean;
       platform?: string;
       selectFolder: (defaultPath?: string) => Promise<string | null>;
+      downloadUpdate?: (
+        downloadUrl: string,
+        assetName?: string,
+      ) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+      applyUpdateAndRestart?: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+      onUpdateProgress?: (cb: (ev: DesktopUpdateProgress) => void) => () => void;
     };
   }
 }

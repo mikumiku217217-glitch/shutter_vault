@@ -15,7 +15,7 @@ import type { KeyBindings } from '../../shared/types';
 import { APPLE_SPRING_SHEET } from '../appleMotion';
 import { formatKeyLabel } from './SettingsModal';
 
-export const CURRENT_APP_VERSION = '1.0.3';
+export const CURRENT_APP_VERSION = '1.0.4';
 
 export type GuideMode = 'welcome' | 'whats-new';
 
@@ -77,8 +77,8 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
     {
       target: 'map-btn',
       placement: 'bottom',
-      title: '4. 撮影地マップで旅を振り返る',
-      desc: 'ここを押すと地図ビューに切り替わり、GPS付き写真のサムネイルピン・移動ルート線・総移動距離を一目で見られます。',
+      title: '4. 撮影地マップで振り返る',
+      desc: 'ここを押すと地図ビューに切り替わり、GPS付き写真のサムネイルピン・地名検索・タイムラインで撮影場所を一目で見られます。',
       tip: '動画（MP4/MOV）も高画質のまま軽量ストリーミング再生に対応しています。',
     },
     {

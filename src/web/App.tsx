@@ -76,6 +76,14 @@ export const App: React.FC = () => {
   const [renameError, setRenameError] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [autoUpdateState, setAutoUpdateState] = useState<{
+    phase: 'idle' | 'downloading' | 'ready' | 'installing' | 'error';
+    percent: number;
+    message: string;
+    filePath?: string;
+    countdown?: number;
+  }>({ phase: 'idle', percent: 0, message: '' });
+  const autoUpdateStartedRef = useRef(false);
   const [keyBindings, setKeyBindings] = useState<KeyBindings>(DEFAULT_KEY_BINDINGS);
   const [guideMode, setGuideMode] = useState<GuideMode | null>(null);
 
@@ -136,24 +144,134 @@ export const App: React.FC = () => {
     void api
       .checkUpdate()
       .then((info) => {
-        if (info.hasUpdate) setUpdateInfo(info);
+        if (info.hasUpdate) {
+          setUpdateInfo(info);
+          // デスクトップ版は最新アセットがあれば自動でバックグラウンドダウンロードを開始
+          if (
+            info.downloadUrl &&
+            info.assetName &&
+            window.shutterVaultDesktop?.downloadUpdate &&
+            !autoUpdateStartedRef.current
+          ) {
+            autoUpdateStartedRef.current = true;
+            setAutoUpdateState({
+              phase: 'downloading',
+              percent: 0,
+              message: `v${info.latestVersion} を自動ダウンロード中...`,
+            });
+            void window.shutterVaultDesktop
+              .downloadUpdate(info.downloadUrl, info.assetName)
+              .then((res) => {
+                if (res.ok && res.filePath) {
+                  setAutoUpdateState({
+                    phase: 'ready',
+                    percent: 100,
+                    message: `v${info.latestVersion} の準備が完了しました`,
+                    filePath: res.filePath,
+                    countdown: 5,
+                  });
+                } else {
+                  setAutoUpdateState({
+                    phase: 'error',
+                    percent: 0,
+                    message: res.error || '自動ダウンロードに失敗しました',
+                  });
+                }
+              });
+          }
+        }
       })
       .catch(() => {
         // オフライン時は静かに無視
       });
 
-    // 初回起動時 or アップデート後の初回起動時にオーバーレイガイドを自動表示
+    const unsubProgress = window.shutterVaultDesktop?.onUpdateProgress?.((ev) => {
+      setAutoUpdateState((prev) => ({
+        ...prev,
+        phase: ev.phase,
+        percent: ev.percent,
+        message: ev.message,
+      }));
+    });
+
+    // 初回起動・アップデート後のガイド自動表示：
+    // - 新規ユーザー（seenVersion なし）: 吹き出しガイド（welcome）
+    // - v1.0.4 へのアップデート初回: 吹き出しガイド（welcome）
+    // - v1.0.5 以降の既存ユーザー: アップデート変更点のみ（whats-new）
     try {
       const seenVersion = localStorage.getItem('shutterVault_seenVersion');
       if (!seenVersion) {
         setGuideMode('welcome');
       } else if (seenVersion !== CURRENT_APP_VERSION) {
-        setGuideMode('whats-new');
+        setGuideMode(CURRENT_APP_VERSION === '1.0.4' ? 'welcome' : 'whats-new');
       }
     } catch {
       // ignore storage errors
     }
+
+    return () => {
+      unsubProgress?.();
+    };
   }, [fetchMeta]);
+
+  // ダウンロード完了後、カウントダウンが0になったら自動でアップデート適用＆再起動
+  useEffect(() => {
+    if (
+      autoUpdateState.phase !== 'ready' ||
+      !autoUpdateState.filePath ||
+      updateDismissed ||
+      autoUpdateState.countdown === undefined
+    ) {
+      return;
+    }
+    if (autoUpdateState.countdown <= 0) {
+      const targetPath = autoUpdateState.filePath;
+      setAutoUpdateState((prev) => ({
+        ...prev,
+        phase: 'installing',
+        message: 'アップデートを適用して再起動中...',
+        countdown: undefined,
+      }));
+      void window.shutterVaultDesktop?.applyUpdateAndRestart?.(targetPath).then((res) => {
+        if (res && !res.ok) {
+          setAutoUpdateState({
+            phase: 'error',
+            percent: 0,
+            message: res.error || '自動適用できませんでした',
+          });
+        }
+      });
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAutoUpdateState((prev) =>
+        prev.phase === 'ready' && prev.countdown !== undefined
+          ? { ...prev, countdown: prev.countdown - 1 }
+          : prev,
+      );
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [autoUpdateState.phase, autoUpdateState.countdown, autoUpdateState.filePath, updateDismissed]);
+
+  const handleApplyUpdateNow = () => {
+    if (!autoUpdateState.filePath) return;
+    const targetPath = autoUpdateState.filePath;
+    setAutoUpdateState((prev) => ({
+      ...prev,
+      phase: 'installing',
+      message: 'アップデートを適用して再起動中...',
+      countdown: undefined,
+    }));
+    void window.shutterVaultDesktop?.applyUpdateAndRestart?.(targetPath).then((res) => {
+      if (res && !res.ok) {
+        setAutoUpdateState({
+          phase: 'error',
+          percent: 0,
+          message: res.error || '自動適用できませんでした',
+        });
+      }
+    });
+  };
 
   const handleCloseGuide = () => {
     setGuideMode(null);
@@ -701,7 +819,7 @@ export const App: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* 新バージョン通知ピル（Apple Glass スタイル） */}
+      {/* 新バージョン自動アップデート通知ピル */}
       <AnimatePresence>
         {updateInfo?.hasUpdate && !updateDismissed && (
           <motion.div
@@ -716,27 +834,76 @@ export const App: React.FC = () => {
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold text-white">
-                最新版 v{updateInfo.latestVersion} があります
+                {autoUpdateState.phase === 'downloading'
+                  ? `v${updateInfo.latestVersion} を自動ダウンロード中...`
+                  : autoUpdateState.phase === 'ready'
+                    ? `v${updateInfo.latestVersion} の準備ができました`
+                    : autoUpdateState.phase === 'installing'
+                      ? 'アップデートを適用中...'
+                      : `最新版 v${updateInfo.latestVersion} があります`}
               </div>
-              <div className="text-[11px] text-white/55 truncate">
-                {updateInfo.platformLabel} 用（データはそのままで更新）
+              <div className="text-[11px] text-white/55 truncate mt-0.5">
+                {autoUpdateState.phase === 'downloading'
+                  ? `${autoUpdateState.percent}%（完了後に自動で更新します）`
+                  : autoUpdateState.phase === 'ready' && autoUpdateState.countdown !== undefined
+                    ? `あと ${autoUpdateState.countdown} 秒で自動再起動して更新します`
+                    : autoUpdateState.phase === 'error'
+                      ? autoUpdateState.message
+                      : `${updateInfo.platformLabel} 用（データはそのままで更新）`}
               </div>
+
+              {autoUpdateState.phase === 'downloading' && (
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden mt-2">
+                  <div
+                    className="h-full bg-[#0A84FF] transition-all duration-200"
+                    style={{ width: `${Math.max(4, autoUpdateState.percent)}%` }}
+                  />
+                </div>
+              )}
+
               <div className="flex items-center gap-2 mt-2">
-                <a
-                  href={updateInfo.downloadUrl || updateInfo.releaseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="apple-press inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#0A84FF] hover:bg-[#1E90FF] text-[11px] font-semibold text-white"
-                >
-                  <Download className="w-3 h-3" />
-                  ダウンロード
-                </a>
-                <button
-                  onClick={() => setUpdateDismissed(true)}
-                  className="text-[11px] text-white/50 hover:text-white/85 cursor-pointer"
-                >
-                  あとで
-                </button>
+                {autoUpdateState.phase === 'ready' ? (
+                  <>
+                    <button
+                      onClick={handleApplyUpdateNow}
+                      className="apple-press inline-flex items-center gap-1 px-3 py-1 rounded-full sv-primary-btn text-[11px] font-semibold text-white cursor-pointer"
+                    >
+                      今すぐ再起動して更新
+                    </button>
+                    <button
+                      onClick={() => setUpdateDismissed(true)}
+                      className="text-[11px] text-white/50 hover:text-white/85 cursor-pointer"
+                    >
+                      あとで
+                    </button>
+                  </>
+                ) : autoUpdateState.phase === 'downloading' ||
+                  autoUpdateState.phase === 'installing' ? (
+                  <button
+                    onClick={() => setUpdateDismissed(true)}
+                    className="text-[11px] text-white/50 hover:text-white/85 cursor-pointer"
+                  >
+                    キャンセル
+                  </button>
+                ) : (
+                  <>
+                    <a
+                      href={updateInfo.downloadUrl || updateInfo.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="apple-press inline-flex items-center gap-1 px-3 py-1 rounded-full sv-primary-btn text-[11px] font-semibold text-white"
+                    >
+                      <Download className="w-3 h-3" />
+                      手動ダウンロード
+                    </a>
+                    <button
+                      onClick={() => setUpdateDismissed(true)}
+                      className="text-[11px] text-white/50 hover:text-white/85 cursor-pointer"
+                    >
+                      あとで
+                    </button>
+                  </>
+                )}
               </div>
             </div>
             <button

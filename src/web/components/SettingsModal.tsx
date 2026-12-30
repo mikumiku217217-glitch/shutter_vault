@@ -66,8 +66,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingNow, setUpdatingNow] = useState(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState('');
   const [capturingField, setCapturingField] = useState<keyof KeyBindings | null>(null);
   const [savedMsg, setSavedMsg] = useState('');
+
+  const handleAutoUpdateFromSettings = async () => {
+    if (!updateInfo?.downloadUrl || !window.shutterVaultDesktop?.downloadUpdate) return;
+    setUpdatingNow(true);
+    setUpdateStatusMsg('最新版をダウンロード中...');
+    try {
+      const dl = await window.shutterVaultDesktop.downloadUpdate(
+        updateInfo.downloadUrl,
+        updateInfo.assetName || undefined,
+      );
+      if (!dl.ok || !dl.filePath) {
+        setUpdateStatusMsg(dl.error || 'ダウンロードに失敗しました');
+        setUpdatingNow(false);
+        return;
+      }
+      setUpdateStatusMsg('アップデートを適用して再起動します...');
+      const res = await window.shutterVaultDesktop.applyUpdateAndRestart?.(dl.filePath);
+      if (res && !res.ok) {
+        setUpdateStatusMsg(res.error || '自動更新できませんでした');
+        setUpdatingNow(false);
+      }
+    } catch {
+      setUpdateStatusMsg('アップデート中にエラーが発生しました');
+      setUpdatingNow(false);
+    }
+  };
 
   const runUpdateCheck = async () => {
     setCheckingUpdate(true);
@@ -343,7 +371,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-semibold text-white">
-                  ShutterVault v{updateInfo?.currentVersion || '1.0.3'}
+                  ShutterVault v{updateInfo?.currentVersion || '1.0.4'}
                   {updateInfo?.platformLabel && (
                     <span className="ml-2 text-[11px] font-normal text-white/50">
                       ({updateInfo.platformLabel})
@@ -351,27 +379,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
                 <div className="text-[11px] text-white/50 mt-0.5">
-                  {checkingUpdate
-                    ? 'GitHub の最新版を確認しています...'
-                    : updateInfo?.hasUpdate
-                      ? `新しいバージョン v${updateInfo.latestVersion} が公開されています（上書きしても写真データは消えません）`
-                      : updateInfo?.latestVersion
-                        ? `最新のバージョンです（公開中: v${updateInfo.latestVersion}）`
-                        : 'オフラインまたは確認できませんでした'}
+                  {updateStatusMsg
+                    ? updateStatusMsg
+                    : checkingUpdate
+                      ? 'GitHub の最新版を確認しています...'
+                      : updateInfo?.hasUpdate
+                        ? `新しいバージョン v${updateInfo.latestVersion} が公開されています（データはそのままで自動更新できます）`
+                        : updateInfo?.latestVersion
+                          ? `最新のバージョンです（公開中: v${updateInfo.latestVersion}）`
+                          : 'オフラインまたは確認できませんでした'}
                 </div>
               </div>
 
-              {updateInfo?.hasUpdate && (
-                <a
-                  href={updateInfo.downloadUrl || updateInfo.releaseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="apple-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#0A84FF] hover:bg-[#1E90FF] text-xs font-semibold text-white shadow-lg shadow-[#0A84FF]/25"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  v{updateInfo.latestVersion} をダウンロード
-                </a>
-              )}
+              {updateInfo?.hasUpdate &&
+                (window.shutterVaultDesktop?.downloadUpdate && updateInfo.assetName ? (
+                  <button
+                    type="button"
+                    disabled={updatingNow}
+                    onClick={() => void handleAutoUpdateFromSettings()}
+                    className="apple-press sv-primary-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {updatingNow ? '更新中...' : `v${updateInfo.latestVersion} へ自動アップデート`}
+                  </button>
+                ) : (
+                  <a
+                    href={updateInfo.downloadUrl || updateInfo.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="apple-press sv-primary-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold text-white"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    v{updateInfo.latestVersion} をダウンロード
+                  </a>
+                ))}
             </div>
           </section>
         </div>

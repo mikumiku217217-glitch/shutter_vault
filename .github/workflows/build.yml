@@ -40,7 +40,7 @@ jobs:
 
   build-mac:
     name: Build (macOS Apple Silicon & Intel)
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,33 +54,43 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build macOS Apple Silicon (arm64) DMG
+      - name: Build app assets
+        run: npm run build:icon && npm run build
+
+      - name: Install Apple Silicon (arm64) native sharp & ffmpeg binaries
+        env:
+          npm_config_arch: arm64
+          npm_config_platform: darwin
+        run: |
+          npm install --no-save --force --no-audit --no-fund @img/sharp-darwin-arm64 @img/sharp-libvips-darwin-arm64
+          rm -f node_modules/ffmpeg-static/ffmpeg && node node_modules/ffmpeg-static/install.js
+
+      - name: Build macOS Apple Silicon (arm64) ZIP
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run dist:mac-arm64
+        run: npx electron-builder --mac zip --arm64 --publish never -c.npmRebuild=false
 
-      - name: Install Intel (x64) native sharp binaries
-        run: npm install --no-save --force --no-audit --no-fund @img/sharp-darwin-x64 @img/sharp-libvips-darwin-x64
-
-      - name: Switch ffmpeg-static binary to Intel (x64)
+      - name: Install Intel (x64) native sharp & ffmpeg binaries
         env:
           npm_config_arch: x64
           npm_config_platform: darwin
-        run: rm -f node_modules/ffmpeg-static/ffmpeg && node node_modules/ffmpeg-static/install.js
+        run: |
+          npm install --no-save --force --no-audit --no-fund @img/sharp-darwin-x64 @img/sharp-libvips-darwin-x64
+          rm -f node_modules/ffmpeg-static/ffmpeg && node node_modules/ffmpeg-static/install.js
 
-      - name: Build macOS Intel (x64) DMG
+      - name: Build macOS Intel (x64) ZIP
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run dist:mac-x64 -- -c.npmRebuild=false
+        run: npx electron-builder --mac zip --x64 --publish never -c.npmRebuild=false
 
-      - name: Verify both DMGs exist
-        run: ls -lh release/*.dmg
+      - name: Verify both macOS packages exist
+        run: ls -lh release/*.zip
 
       - name: Upload macOS installers
         uses: actions/upload-artifact@v4
         with:
           name: ShutterVault-macOS-All
-          path: release/*.dmg
+          path: release/*.zip
           if-no-files-found: error
 
   release:

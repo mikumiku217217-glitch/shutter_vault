@@ -69,19 +69,24 @@ function pickBestAsset(assets: GithubAsset[]): GithubAsset | null {
   }
 
   if (process.platform === 'darwin') {
-    const dmgs = assets.filter((a) => a.name.toLowerCase().endsWith('.dmg'));
+    const macAssets = assets.filter((a) => {
+      const n = a.name.toLowerCase();
+      return n.endsWith('.dmg') || (n.endsWith('.zip') && n.includes('mac'));
+    });
+    const dmgs = macAssets.filter((a) => a.name.toLowerCase().endsWith('.dmg'));
+    const pool = dmgs.length > 0 ? dmgs : macAssets;
     if (process.arch === 'arm64') {
       return (
-        dmgs.find((a) => a.name.toLowerCase().includes('arm64')) ||
-        dmgs.find((a) => a.name.toLowerCase().includes('silicon')) ||
-        dmgs[0] ||
+        pool.find((a) => a.name.toLowerCase().includes('arm64')) ||
+        pool.find((a) => a.name.toLowerCase().includes('silicon')) ||
+        pool[0] ||
         null
       );
     }
     return (
-      dmgs.find((a) => a.name.toLowerCase().includes('x64')) ||
-      dmgs.find((a) => a.name.toLowerCase().includes('intel')) ||
-      dmgs[0] ||
+      pool.find((a) => a.name.toLowerCase().includes('x64')) ||
+      pool.find((a) => a.name.toLowerCase().includes('intel')) ||
+      pool[0] ||
       null
     );
   }

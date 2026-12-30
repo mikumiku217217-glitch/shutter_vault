@@ -39,8 +39,8 @@ jobs:
           if-no-files-found: error
 
   build-mac:
-    name: Build (macOS Intel & Apple Silicon)
-    runs-on: macos-15-intel
+    name: Build (macOS Apple Silicon & Intel)
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,24 +54,24 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build macOS Intel (x64) DMG
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run dist:mac-x64
-
-      - name: Install Apple Silicon native sharp binaries
-        run: npm install --no-save --force --no-audit --no-fund @img/sharp-darwin-arm64 @img/sharp-libvips-darwin-arm64
-
-      - name: Switch ffmpeg-static binary to Apple Silicon (arm64)
-        env:
-          npm_config_arch: arm64
-          npm_config_platform: darwin
-        run: rm -f node_modules/ffmpeg-static/ffmpeg && node node_modules/ffmpeg-static/install.js
-
       - name: Build macOS Apple Silicon (arm64) DMG
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run dist:mac-arm64 -- -c.npmRebuild=false
+        run: npm run dist:mac-arm64
+
+      - name: Install Intel (x64) native sharp binaries
+        run: npm install --no-save --force --no-audit --no-fund @img/sharp-darwin-x64 @img/sharp-libvips-darwin-x64
+
+      - name: Switch ffmpeg-static binary to Intel (x64)
+        env:
+          npm_config_arch: x64
+          npm_config_platform: darwin
+        run: rm -f node_modules/ffmpeg-static/ffmpeg && node node_modules/ffmpeg-static/install.js
+
+      - name: Build macOS Intel (x64) DMG
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run dist:mac-x64 -- -c.npmRebuild=false
 
       - name: Verify both DMGs exist
         run: ls -lh release/*.dmg
